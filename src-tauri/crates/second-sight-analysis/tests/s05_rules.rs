@@ -1,0 +1,508 @@
+//! Testes de aceitação da fatia S05 (`AC10`, `AC11`, `AC12`, dataset sintético e scanner estático).
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use second_sight_analysis::{
+    evaluate_r01, evaluate_r02, is_valid_status_transition, DeterministicPatternEngine, R01Config,
+    R02Config, ReviewManager, MAX_SESSION_SUGGESTIONS, R01_MIN_OBSERVED_MS, R01_RULE_KEY,
+    R01_RULE_VERSION, R02_RULE_KEY, R02_RULE_VERSION, R02_SHORT_RETURN_MAX_MS,
+};
+use second_sight_core::{
+    ActivityInterval, ActivityState, AppProfile, ConsentMode, ConsentRecord, FeedbackVerdict,
+    ObservationQuality, OpaqueAppId, Opportunity, OpportunityConfidence, OpportunityStatus,
+    PatternEngine, SessionState, SuggestionService, POLICY_VERSION,
+};
+use second_sight_storage::{current_utc_iso, Storage, StoredSession};
+use synthetic_fixture::dataset::{generate, Activity, DatasetConfig, TransitionLabel};
+use uuid::Uuid;
+
+fn app_id(key: &str) -> OpaqueAppId {
+    OpaqueAppId::from_normalized_key(key)
+}
+
+fn active_iv(session_id: Uuid, app: OpaqueAppId, start_ms: u64, end_ms: u64) -> ActivityInterval {
+    ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id,
+        app_id: Some(app),
+        start_ms,
+        end_ms,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    }
+}
+
+fn idle_iv(session_id: Uuid, start_ms: u64, end_ms: u64) -> ActivityInterval {
+    ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id,
+        app_id: None,
+        start_ms,
+        end_ms,
+        state: ActivityState::Idle,
+        quality: ObservationQuality::EstimatedIdle,
+    }
+}
+
+fn unobserved_iv(session_id: Uuid, start_ms: u64, end_ms: u64) -> ActivityInterval {
+    ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id,
+        app_id: None,
+        start_ms,
+        end_ms,
+        state: ActivityState::Unobserved,
+        quality: ObservationQuality::Gap,
+    }
+}
+
+fn assert_no_forbidden_language(opp: &Opportunity) {
+    let forbidden = [
+        "desperdício",
+        "desperdicio",
+        "perda automática",
+        "perda automatica",
+        "mesma operação",
+        "mesma operacao",
+    ];
+    let blob = format!(
+        "{}\n{}\n{}",
+        opp.hypothesis, opp.limitation, opp.next_action
+    )
+    .to_lowercase();
+    for term in forbidden {
+        assert!(
+            !blob.contains(term),
+            "termo proibido '{term}' encontrado em oportunidade {}: {blob}",
+            opp.id
+        );
+    }
+}
+
+fn assert_ac11_fields(opp: &Opportunity) {
+    assert!(!opp.rule_key.is_empty());
+    assert_eq!(opp.rule_version, 1);
+    assert!(opp.evidence.count > 0);
+    assert!(opp.evidence.window_ms > 0);
+    assert!(opp.evidence.coverage_bps <= 10_000);
+    assert!(!opp.evidence.interval_ids.is_empty());
+    assert!(opp.evidence.bounded_range.contains(".."));
+    assert_eq!(opp.confidence, OpportunityConfidence::Low);
+    assert!(
+        opp.limitation.to_lowercase().contains("o que não sabemos"),
+        "limitação deve conter 'O que não sabemos'"
+    );
+    assert!(!opp.next_action.trim().is_empty());
+    assert_no_forbidden_language(opp);
+}
+
+#[test]
+fn r01_detects_four_adjacent_transitions_and_respects_min_observed() {
+    let sid = Uuid::new_v4();
+    let a = app_id("code");
+    let b = app_id("explorer");
+
+    // 4 transições (A->B, B->A, A->B, B->A), mas apenas 200s (< 5 min) observados.
+    let short_ivs = vec![
+        active_iv(sid, a, 0, 40_000),
+        active_iv(sid, b, 40_000, 80_000),
+        active_iv(sid, a, 80_000, 120_000),
+        active_iv(sid, b, 120_000, 160_000),
+        active_iv(sid, a, 160_000, 200_000),
+    ];
+    assert!(evaluate_r01(sid, &short_ivs, R01Config::default()).is_empty());
+
+    // Mesmo padrão com 300s (5 min) exatos observados -> detecta.
+    let exact_min_ivs = vec![
+        active_iv(sid, a, 0, 60_000),
+        active_iv(sid, b, 60_000, 120_000),
+        active_iv(sid, a, 120_000, 180_000),
+        active_iv(sid, b, 180_000, 240_000),
+        active_iv(sid, a, 240_000, R01_MIN_OBSERVED_MS),
+    ];
+    let matches = evaluate_r01(sid, &exact_min_ivs, R01Config::default());
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].count, 4);
+    assert_eq!(matches[0].interval_ids.len(), 5);
+}
+
+#[test]
+fn r01_never_crosses_idle_unobserved_gap_or_session_boundary() {
+    let sid = Uuid::new_v4();
+    let other_sid = Uuid::new_v4();
+    let a = app_id("code");
+    let b = app_id("explorer");
+
+    // 4 pares separados por Idle / Unobserved / gap -> nenhuma transição adjacente conta.
+    let broken_ivs = vec![
+        active_iv(sid, a, 0, 60_000),
+        idle_iv(sid, 60_000, 70_000),
+        active_iv(sid, b, 70_000, 130_000),
+        unobserved_iv(sid, 130_000, 140_000),
+        active_iv(sid, a, 140_000, 200_000),
+        // gap temporal implícito entre 200_000 e 210_000
+        active_iv(sid, b, 210_000, 270_000),
+        // sessão diferente no meio
+        active_iv(other_sid, a, 270_000, 330_000),
+        active_iv(sid, a, 330_000, 390_000),
+        active_iv(sid, b, 390_000, 450_000),
+    ];
+
+    let matches = evaluate_r01(sid, &broken_ivs, R01Config::default());
+    assert!(
+        matches.is_empty(),
+        "R01 não deve cruzar Idle, Unobserved, gap ou sessão diferente"
+    );
+}
+
+#[test]
+fn r02_detects_three_short_returns_and_ignores_30s_or_gaps() {
+    let sid = Uuid::new_v4();
+    let a = app_id("code");
+    let b = app_id("explorer");
+
+    // 3 retornos curtos (< 30s) para `a` com >= 5 min observados.
+    let ivs = vec![
+        active_iv(sid, a, 0, 100_000),
+        active_iv(sid, b, 100_000, 115_000), // 15s
+        active_iv(sid, a, 115_000, 175_000),
+        active_iv(sid, b, 175_000, 195_000), // 20s
+        active_iv(sid, a, 195_000, 255_000),
+        active_iv(sid, b, 255_000, 265_000), // 10s
+        active_iv(sid, a, 265_000, 330_000),
+    ];
+    let matches = evaluate_r02(sid, &ivs, R02Config::default());
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].app_id, a);
+    assert_eq!(matches[0].count, 3);
+
+    // Se a saída intermediária for >= 30_000 ms (exatamente no limite), NÃO conta.
+    let boundary_ivs = vec![
+        active_iv(sid, a, 0, 100_000),
+        active_iv(sid, b, 100_000, 100_000 + R02_SHORT_RETURN_MAX_MS),
+        active_iv(sid, a, 130_000, 200_000),
+        active_iv(sid, b, 200_000, 200_000 + R02_SHORT_RETURN_MAX_MS),
+        active_iv(sid, a, 230_000, 300_000),
+        active_iv(sid, b, 300_000, 300_000 + R02_SHORT_RETURN_MAX_MS),
+        active_iv(sid, a, 330_000, 400_000),
+    ];
+    assert!(evaluate_r02(sid, &boundary_ivs, R02Config::default()).is_empty());
+
+    // Se houver Unobserved no meio de um retorno curto, quebra a adjacência.
+    let gap_ivs = vec![
+        active_iv(sid, a, 0, 100_000),
+        active_iv(sid, b, 100_000, 110_000),
+        unobserved_iv(sid, 110_000, 115_000),
+        active_iv(sid, a, 115_000, 200_000),
+        active_iv(sid, b, 200_000, 210_000),
+        active_iv(sid, a, 210_000, 270_000),
+        active_iv(sid, b, 270_000, 280_000),
+        active_iv(sid, a, 280_000, 350_000),
+    ];
+    assert!(evaluate_r02(sid, &gap_ivs, R02Config::default()).is_empty());
+}
+
+#[test]
+fn engine_deduplicates_limits_to_three_and_satisfies_ac11() {
+    let sid = Uuid::new_v4();
+    let apps = [
+        app_id("code"),
+        app_id("explorer"),
+        app_id("notepad"),
+        app_id("calc"),
+        app_id("paint"),
+    ];
+
+    // Gera 4 pares distintos com >= 4 alternâncias curtas na mesma janela de 10 min.
+    let mut ivs = Vec::new();
+    let mut t = 0u64;
+    for pair_idx in 0..4 {
+        let x = apps[pair_idx];
+        let y = apps[pair_idx + 1];
+        for step in 0..7 {
+            let app = if step % 2 == 0 { x } else { y };
+            let dur = if step % 2 == 0 { 20_000 } else { 10_000 };
+            ivs.push(active_iv(sid, app, t, t + dur));
+            t += dur;
+        }
+    }
+
+    let engine = DeterministicPatternEngine::new();
+    let results = engine.evaluate(sid, 1, &ivs).expect("evaluate ok");
+    assert_eq!(
+        results.len(),
+        MAX_SESSION_SUGGESTIONS,
+        "resumo da sessão deve respeitar limite máximo de 3 sugestões"
+    );
+
+    let mut seen_ids = BTreeSet::new();
+    for opp in &results {
+        assert_ac11_fields(opp);
+        assert!(seen_ids.insert(opp.id), "oportunidade duplicada");
+        assert!(opp.rule_key == R01_RULE_KEY || opp.rule_key == R02_RULE_KEY);
+        assert!(opp.rule_version == R01_RULE_VERSION || opp.rule_version == R02_RULE_VERSION);
+    }
+
+    // Versão não suportada deve retornar erro discriminado.
+    assert!(engine.evaluate(sid, 99, &ivs).is_err());
+}
+
+#[test]
+fn review_ac12_suppresses_in_session_applies_cooldown_and_keeps_evidence_immutable() {
+    let storage = Storage::open_in_memory().expect("storage in memory");
+    let now = current_utc_iso();
+    let a = app_id("code");
+    let b = app_id("explorer");
+
+    for (id, key, label) in [(a, "code", "Code"), (b, "explorer", "Explorer")] {
+        storage
+            .upsert_app_profile(&AppProfile {
+                id,
+                app_key: key.to_owned(),
+                label: label.to_owned(),
+                consent_scope: ConsentMode::Metadata,
+                enabled: true,
+                created_at: now.clone(),
+            })
+            .expect("upsert profile");
+    }
+
+    let consent_id = Uuid::new_v4();
+    let mut allowed = BTreeSet::new();
+    allowed.insert(a);
+    allowed.insert(b);
+    storage
+        .insert_consent_record(&ConsentRecord {
+            id: consent_id,
+            scope_version: 1,
+            mode: ConsentMode::Metadata,
+            approved_at: now.clone(),
+            expires_at: now.clone(),
+            revoked_at: None,
+            policy_version: POLICY_VERSION.to_owned(),
+            allowed_app_ids: allowed,
+        })
+        .expect("insert consent");
+
+    let sid = Uuid::new_v4();
+    storage
+        .create_session(&StoredSession {
+            id: sid,
+            consent_id,
+            state: SessionState::ActiveMetadata,
+            started_at: now,
+            ended_at: None,
+            planned_ms: 1_800_000,
+            last_heartbeat_ms: 400_000,
+            stop_reason: None,
+        })
+        .expect("create session");
+
+    let ivs = vec![
+        active_iv(sid, a, 0, 60_000),
+        active_iv(sid, b, 60_000, 80_000),
+        active_iv(sid, a, 80_000, 140_000),
+        active_iv(sid, b, 140_000, 160_000),
+        active_iv(sid, a, 160_000, 220_000),
+        active_iv(sid, b, 220_000, 240_000),
+        active_iv(sid, a, 240_000, 320_000),
+    ];
+    storage.insert_intervals(&ivs).expect("insert intervals");
+    let before_intervals = storage.list_intervals(sid).expect("list before");
+
+    let mut engine = DeterministicPatternEngine::new();
+    let emitted = engine.evaluate_with_keys(sid, 1, &ivs).expect("evaluate");
+    assert!(!emitted.is_empty());
+
+    let review_mgr = ReviewManager::new();
+    for (key, opp) in &emitted {
+        review_mgr
+            .register(key.clone(), opp.clone())
+            .expect("register");
+    }
+
+    // 1. Useful promove para actionable / confirmed sem tocar evidência.
+    let (first_key, first_opp) = &emitted[0];
+    let first_evidence_before = first_opp.evidence.clone();
+    let promoted = review_mgr
+        .review(
+            first_opp.id,
+            FeedbackVerdict::Useful,
+            Some("útil no fluxo".to_owned()),
+        )
+        .expect("useful review");
+    assert_eq!(promoted.status, OpportunityStatus::Actionable);
+    assert_eq!(promoted.confidence, OpportunityConfidence::Confirmed);
+    assert_eq!(promoted.evidence, first_evidence_before);
+
+    // 2. EditHypothesis altera apenas o texto da hipótese, mantendo evidência intacta.
+    let edited = review_mgr
+        .review(
+            first_opp.id,
+            FeedbackVerdict::EditHypothesis,
+            Some("Hipótese revisada pelo usuário".to_owned()),
+        )
+        .expect("edit review");
+    assert_eq!(edited.hypothesis, "Hipótese revisada pelo usuário");
+    assert_eq!(edited.evidence, first_evidence_before);
+
+    // 3. Dismiss marca como dismissed, suprime na mesma sessão e incrementa cooldown.
+    let dismissed = review_mgr
+        .review(first_opp.id, FeedbackVerdict::Dismiss, None)
+        .expect("dismiss review");
+    assert_eq!(dismissed.status, OpportunityStatus::Dismissed);
+    assert_eq!(dismissed.evidence, first_evidence_before);
+    assert!(review_mgr
+        .is_suppressed_in_session(sid, &first_key.cooldown_key())
+        .expect("suppressed"));
+    assert!(
+        review_mgr
+            .cooldown_penalty(&first_key.cooldown_key())
+            .expect("cooldown")
+            >= 1
+    );
+
+    // Reavaliação na mesma sessão não pode repetir a sugestão descartada.
+    review_mgr.apply_to_engine(&mut engine).expect("apply");
+    let reevaluated = engine.evaluate(sid, 1, &ivs).expect("reevaluate");
+    assert!(reevaluated.iter().all(|o| o.id != first_opp.id));
+
+    // Intervalos brutos no SQLite permanecem absolutamente inalterados (AC12).
+    let after_intervals = storage.list_intervals(sid).expect("list after");
+    assert_eq!(before_intervals, after_intervals);
+}
+
+#[test]
+fn lifecycle_status_transitions_match_spec() {
+    use OpportunityStatus::*;
+    assert!(is_valid_status_transition(Candidate, NeedsConfirmation));
+    assert!(is_valid_status_transition(NeedsConfirmation, Actionable));
+    assert!(is_valid_status_transition(NeedsConfirmation, Dismissed));
+    assert!(is_valid_status_transition(Actionable, Trial));
+    assert!(is_valid_status_transition(Trial, Measured));
+    assert!(is_valid_status_transition(Measured, Archived));
+    assert!(is_valid_status_transition(Dismissed, Archived));
+
+    assert!(!is_valid_status_transition(Candidate, Measured));
+    assert!(!is_valid_status_transition(Dismissed, Trial));
+    assert!(!is_valid_status_transition(Archived, Actionable));
+}
+
+#[test]
+fn synthetic_dataset_evaluation_measures_coverage_and_false_positives() {
+    let engine = DeterministicPatternEngine::new().with_max_suggestions(10);
+    let mut total_r01 = 0usize;
+    let mut total_r02 = 0usize;
+    let mut false_positives = 0usize;
+    let mut total_necessary_transitions = 0usize;
+    let mut covered_necessary_transitions = 0usize;
+
+    for seed in [42u64, 7, 13, 99, 123] {
+        let ds = generate(DatasetConfig {
+            seed,
+            segments: 300,
+        });
+        let sid = Uuid::new_v4();
+
+        let intervals: Vec<ActivityInterval> = ds
+            .segments
+            .iter()
+            .map(|seg| match &seg.activity {
+                Activity::App { process } => {
+                    active_iv(sid, app_id(process), seg.start_ms, seg.end_ms)
+                }
+                Activity::Idle => idle_iv(sid, seg.start_ms, seg.end_ms),
+                Activity::Locked | Activity::Unobserved => {
+                    unobserved_iv(sid, seg.start_ms, seg.end_ms)
+                }
+            })
+            .collect();
+
+        let opps = engine.evaluate(sid, 1, &intervals).expect("evaluate ds");
+        for opp in &opps {
+            assert_ac11_fields(opp);
+            if opp.rule_key == R01_RULE_KEY {
+                total_r01 += 1;
+            } else if opp.rule_key == R02_RULE_KEY {
+                total_r02 += 1;
+            }
+            // Falso positivo estrutural: evidência apontando para intervalo não-Active.
+            let invalid_ref = opp.evidence.interval_ids.iter().any(|id| {
+                intervals
+                    .iter()
+                    .find(|iv| iv.id == *id)
+                    .is_none_or(|iv| iv.state != ActivityState::Active)
+            });
+            if invalid_ref {
+                false_positives += 1;
+            }
+        }
+
+        let necessary: Vec<_> = ds
+            .transitions
+            .iter()
+            .filter(|t| t.label == TransitionLabel::Necessary)
+            .collect();
+        total_necessary_transitions += necessary.len();
+        covered_necessary_transitions += necessary
+            .iter()
+            .filter(|t| {
+                opps.iter().any(|opp| {
+                    opp.evidence.interval_ids.iter().any(|id| {
+                        intervals
+                            .iter()
+                            .find(|iv| iv.id == *id)
+                            .is_some_and(|iv| iv.start_ms == t.at_ms)
+                    })
+                })
+            })
+            .count();
+    }
+
+    assert_eq!(
+        false_positives, 0,
+        "nenhuma oportunidade pode referenciar Idle, Locked ou Unobserved"
+    );
+    let coverage_ratio = if total_necessary_transitions > 0 {
+        covered_necessary_transitions as f64 / total_necessary_transitions as f64
+    } else {
+        0.0
+    };
+    eprintln!(
+        "S05 synthetic eval: r01={total_r01}, r02={total_r02}, false_positives={false_positives}, necessary_covered={covered_necessary_transitions}/{total_necessary_transitions} ({:.1}%)",
+        coverage_ratio * 100.0
+    );
+}
+
+#[test]
+fn static_scanner_forbids_process_network_and_input_injection() {
+    let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let forbidden_tokens = [
+        "Command::new",
+        "std::process",
+        "std::net",
+        "reqwest",
+        "SendInput",
+    ];
+
+    let mut scanned = 0usize;
+    for entry in fs::read_dir(&src_dir).expect("read src dir") {
+        let entry = entry.expect("dir entry");
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        scanned += 1;
+        let content = fs::read_to_string(&path).expect("read rs file");
+        for token in forbidden_tokens {
+            assert!(
+                !content.contains(token),
+                "token proibido '{token}' encontrado em {}",
+                path.display()
+            );
+        }
+    }
+    assert!(scanned >= 4, "esperado ao menos 4 arquivos .rs em src/");
+}
