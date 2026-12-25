@@ -1,11 +1,14 @@
 //! Política de retenção e exclusão transacional em cascata (`ADR-002`, `AC17`).
 
+use std::collections::BTreeSet;
+
 use rusqlite::params;
 use second_sight_core::{
     DeleteReport, DeleteScope, DomainError, PrivacyService, RetentionPolicy, POLICY_VERSION,
 };
 use uuid::Uuid;
 
+use crate::backup::run_wal_checkpoint_truncate;
 use crate::db::{current_utc_iso, epoch_secs_to_utc_iso, parse_utc_iso_to_epoch_secs, Storage};
 use crate::error::map_sqlite_err;
 
@@ -36,6 +39,7 @@ impl Storage {
 
         let mut deleted_intervals: u64 = 0;
         let mut deleted_aggregates: u64 = 0;
+        let mut deleted_opportunities: u64 = 0;
 
         match policy {
             RetentionPolicy::EndOfSession => {
@@ -55,6 +59,10 @@ impl Storage {
                         .map_err(|e| map_sqlite_err(&e))? as u64;
                     tx.execute("DELETE FROM transition_pairs WHERE session_id = ?1", [&sid])
                         .map_err(|e| map_sqlite_err(&e))?;
+                    // ON DELETE CASCADE limpa opportunity_evidence e feedback.
+                    deleted_opportunities +=
+                        tx.execute("DELETE FROM opportunities WHERE session_id = ?1", [&sid])
+                            .map_err(|e| map_sqlite_err(&e))? as u64;
                 }
             }
             RetentionPolicy::Days1 | RetentionPolicy::Days7 | RetentionPolicy::Days30 => {
@@ -113,7 +121,7 @@ impl Storage {
             deleted_sessions: 0,
             deleted_intervals,
             deleted_aggregates,
-            deleted_opportunities: 0,
+            deleted_opportunities,
             wal_checkpointed,
             completed_at: current_utc_iso(),
         })
@@ -179,6 +187,104 @@ impl PrivacyService for Storage {
                 }
                 DeleteScope::App { app_id } => {
                     let aid = app_id.as_hyphenated();
+
+                    // 1. Coleta sessões e intervalos afetados antes da remoção.
+                    let (mut affected_sessions, affected_interval_ids): (
+                        BTreeSet<String>,
+                        BTreeSet<String>,
+                    ) = {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT id, session_id FROM activity_intervals WHERE app_id = ?1",
+                            )
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        let rows = stmt
+                            .query_map([&aid], |r| {
+                                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                            })
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        let mut sessions = BTreeSet::new();
+                        let mut iv_ids = BTreeSet::new();
+                        for row in rows {
+                            let (iv_id, sess_id) = row.map_err(|e| map_sqlite_err(&e))?;
+                            iv_ids.insert(iv_id);
+                            sessions.insert(sess_id);
+                        }
+                        (sessions, iv_ids)
+                    };
+
+                    {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT DISTINCT session_id FROM transition_pairs
+                                 WHERE from_app_id = ?1 OR to_app_id = ?1",
+                            )
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        let rows = stmt
+                            .query_map([&aid], |r| r.get::<_, String>(0))
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        for row in rows {
+                            affected_sessions.insert(row.map_err(|e| map_sqlite_err(&e))?);
+                        }
+                    }
+
+                    // 2. Remove opportunity_evidence e opportunities referenciando
+                    //    intervalos do app (feedback cai via ON DELETE CASCADE).
+                    let (evidence_ids_to_delete, opp_ids_to_delete): (
+                        BTreeSet<String>,
+                        BTreeSet<String>,
+                    ) = if affected_interval_ids.is_empty() {
+                        (BTreeSet::new(), BTreeSet::new())
+                    } else {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT id, opportunity_id, interval_ids_json
+                                 FROM opportunity_evidence",
+                            )
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        let rows = stmt
+                            .query_map([], |r| {
+                                Ok((
+                                    r.get::<_, String>(0)?,
+                                    r.get::<_, String>(1)?,
+                                    r.get::<_, String>(2)?,
+                                ))
+                            })
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        let mut ev_ids = BTreeSet::new();
+                        let mut opp_ids = BTreeSet::new();
+                        for row in rows {
+                            let (ev_id, opp_id, iv_json) = row.map_err(|e| map_sqlite_err(&e))?;
+                            let matches_app = match serde_json::from_str::<Vec<String>>(&iv_json) {
+                                Ok(list) => {
+                                    list.iter().any(|id| affected_interval_ids.contains(id))
+                                }
+                                Err(_) => affected_interval_ids
+                                    .iter()
+                                    .any(|id| iv_json.contains(id.as_str())),
+                            };
+                            if matches_app {
+                                ev_ids.insert(ev_id);
+                                opp_ids.insert(opp_id);
+                            }
+                        }
+                        (ev_ids, opp_ids)
+                    };
+
+                    for ev_id in &evidence_ids_to_delete {
+                        tx.execute("DELETE FROM opportunity_evidence WHERE id = ?1", [ev_id])
+                            .map_err(|e| map_sqlite_err(&e))?;
+                    }
+
+                    let mut opps: u64 = 0;
+                    for opp_id in &opp_ids_to_delete {
+                        opps += tx
+                            .execute("DELETE FROM opportunities WHERE id = ?1", [opp_id])
+                            .map_err(|e| map_sqlite_err(&e))?
+                            as u64;
+                    }
+
+                    // 3. Remove intervalos, agregados, transições, consent_apps e app_profiles.
                     let ivs = tx
                         .execute("DELETE FROM activity_intervals WHERE app_id = ?1", [&aid])
                         .map_err(|e| map_sqlite_err(&e))? as u64;
@@ -190,7 +296,28 @@ impl PrivacyService for Storage {
                         [&aid],
                     )
                     .map_err(|e| map_sqlite_err(&e))?;
-                    (0, ivs, aggs, 0)
+                    tx.execute("DELETE FROM consent_apps WHERE app_id = ?1", [&aid])
+                        .map_err(|e| map_sqlite_err(&e))?;
+                    tx.execute("DELETE FROM app_profiles WHERE id = ?1", [&aid])
+                        .map_err(|e| map_sqlite_err(&e))?;
+
+                    // 4. Recalcula transitions dos apps restantes a partir dos transition_pairs.
+                    for sid in &affected_sessions {
+                        tx.execute(
+                            "UPDATE session_aggregates
+                             SET transitions = COALESCE((
+                                 SELECT SUM(tp.count)
+                                 FROM transition_pairs tp
+                                 WHERE tp.session_id = session_aggregates.session_id
+                                   AND tp.to_app_id = session_aggregates.app_id
+                             ), 0)
+                             WHERE session_id = ?1",
+                            [sid],
+                        )
+                        .map_err(|e| map_sqlite_err(&e))?;
+                    }
+
+                    (0, ivs, aggs, opps)
                 }
                 DeleteScope::OlderThanDays { days } => {
                     let now_secs = parse_utc_iso_to_epoch_secs(&current_utc_iso())
@@ -291,9 +418,8 @@ impl PrivacyService for Storage {
 }
 
 fn checkpoint_and_vacuum(conn: &rusqlite::Connection) -> bool {
-    let checkpoint_ok = conn
-        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-        .is_ok();
+    let _pre_checkpoint = run_wal_checkpoint_truncate(conn);
     let vacuum_ok = conn.execute_batch("VACUUM;").is_ok();
-    checkpoint_ok && vacuum_ok
+    let final_checkpoint_ok = matches!(run_wal_checkpoint_truncate(conn), Ok(true));
+    vacuum_ok && final_checkpoint_ok
 }

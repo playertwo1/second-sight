@@ -121,6 +121,21 @@ fn make_interval(
     }
 }
 
+fn push_or_merge(emitted: &mut Vec<ActivityInterval>, iv: ActivityInterval) {
+    if let Some(last) = emitted.last_mut() {
+        if last.session_id == iv.session_id
+            && last.app_id == iv.app_id
+            && last.state == iv.state
+            && last.quality == iv.quality
+            && last.end_ms == iv.start_ms
+        {
+            last.end_ms = iv.end_ms;
+            return;
+        }
+    }
+    emitted.push(iv);
+}
+
 impl Intervalizer for SessionIntervalizer {
     fn accept(
         &mut self,
@@ -151,16 +166,29 @@ impl Intervalizer for SessionIntervalizer {
         let mut emitted = Vec::new();
         let duration = end_ms - start_ms;
 
-        // Trata eventual lacuna entre o último instante conhecido e o novo evento.
+        // Trata eventual lacuna entre o último instante conhecido e o novo evento,
+        // fundindo lacunas contíguas sem estender app anterior.
         if let Some(last_end) = buf.last_end_ms {
             if start_ms > last_end {
-                if let Some(p) = buf.pending.take() {
-                    emitted.push(p);
-                }
+                let mut gap = make_gap(event.session_id, last_end, start_ms);
                 if let Some(c) = buf.candidate.take() {
-                    emitted.push(make_gap(c.session_id, c.start_ms, c.end_ms));
+                    let c_gap = make_gap(c.session_id, c.start_ms, c.end_ms);
+                    if c_gap.end_ms == gap.start_ms {
+                        gap.start_ms = c_gap.start_ms;
+                    } else {
+                        push_or_merge(&mut emitted, c_gap);
+                    }
                 }
-                emitted.push(make_gap(event.session_id, last_end, start_ms));
+                if let Some(p) = buf.pending.take() {
+                    if same_merge_key(&p, gap.session_id, gap.app_id, gap.state, gap.quality)
+                        && p.end_ms == gap.start_ms
+                    {
+                        gap.start_ms = p.start_ms;
+                    } else {
+                        push_or_merge(&mut emitted, p);
+                    }
+                }
+                buf.pending = Some(gap);
                 buf.last_end_ms = Some(start_ms);
             }
         }
@@ -179,7 +207,7 @@ impl Intervalizer for SessionIntervalizer {
                 buf.last_end_ms = Some(end_ms);
                 if cand.end_ms - cand.start_ms >= self.debounce_ms {
                     if let Some(p) = buf.pending.take() {
-                        emitted.push(p);
+                        push_or_merge(&mut emitted, p);
                     }
                     buf.pending = Some(cand);
                 } else {
@@ -188,11 +216,20 @@ impl Intervalizer for SessionIntervalizer {
                 return Ok(emitted);
             }
 
-            // Oscilação não confirmou: descarta identidade curta e registra lacuna anônima.
+            // Oscilação não confirmou: descarta identidade curta e mantém/funde
+            // lacuna anônima como pending para impedir que o próximo evento curto
+            // (< debounce_ms) vire Active indevidamente.
+            let mut gap = make_gap(cand.session_id, cand.start_ms, cand.end_ms);
             if let Some(p) = buf.pending.take() {
-                emitted.push(p);
+                if same_merge_key(&p, gap.session_id, gap.app_id, gap.state, gap.quality)
+                    && p.end_ms == gap.start_ms
+                {
+                    gap.start_ms = p.start_ms;
+                } else {
+                    push_or_merge(&mut emitted, p);
+                }
             }
-            emitted.push(make_gap(cand.session_id, cand.start_ms, cand.end_ms));
+            buf.pending = Some(gap);
         }
 
         // Caso 2: continuação contígua do intervalo pendente.
@@ -231,7 +268,7 @@ impl Intervalizer for SessionIntervalizer {
         }
 
         if let Some(p) = buf.pending.take() {
-            emitted.push(p);
+            push_or_merge(&mut emitted, p);
         }
 
         buf.pending = Some(make_interval(
@@ -254,17 +291,27 @@ impl Intervalizer for SessionIntervalizer {
 
         let mut emitted = Vec::new();
 
-        if let Some(p) = buf.pending.take() {
-            emitted.push(p);
+        if let Some(mut p) = buf.pending.take() {
+            if p.end_ms > end_ms {
+                if end_ms > p.start_ms {
+                    p.end_ms = end_ms;
+                    push_or_merge(&mut emitted, p);
+                }
+            } else {
+                push_or_merge(&mut emitted, p);
+            }
         }
 
         if let Some(c) = buf.candidate.take() {
-            emitted.push(make_gap(c.session_id, c.start_ms, c.end_ms));
+            let capped_end = c.end_ms.min(end_ms);
+            if capped_end > c.start_ms {
+                push_or_merge(&mut emitted, make_gap(c.session_id, c.start_ms, capped_end));
+            }
         }
 
         if let Some(last_end) = buf.last_end_ms {
             if end_ms > last_end {
-                emitted.push(make_gap(session_id, last_end, end_ms));
+                push_or_merge(&mut emitted, make_gap(session_id, last_end, end_ms));
             }
         }
 

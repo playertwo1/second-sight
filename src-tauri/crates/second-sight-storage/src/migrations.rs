@@ -1,5 +1,7 @@
 //! Migrações SQL versionadas e transacionais (`ADR-002`, `SPEC.md` §9).
 
+use std::collections::BTreeSet;
+
 use rusqlite::Connection;
 use second_sight_core::DomainError;
 
@@ -7,6 +9,9 @@ use crate::error::map_sqlite_err;
 
 /// SQL da migração inicial (versão 1 — 18 tabelas normativas).
 pub const INITIAL_SCHEMA_SQL: &str = include_str!("../migrations/0001_initial_schema.sql");
+
+/// Versão atual esperada do schema SQLite local.
+pub const CURRENT_SCHEMA_VERSION: i64 = 1;
 
 /// Lista canônica das 18 tabelas normativas de domínio (`SPEC.md` §9).
 pub const DOMAIN_TABLES: [&str; 18] = [
@@ -28,6 +33,12 @@ pub const DOMAIN_TABLES: [&str; 18] = [
     "exports",
     "settings",
     "privacy_audit",
+];
+
+/// Triggers obrigatórios de integridade temporal (não sobreposição).
+pub const REQUIRED_TRIGGERS: [&str; 2] = [
+    "trg_activity_intervals_no_overlap_insert",
+    "trg_activity_intervals_no_overlap_update",
 ];
 
 struct Migration {
@@ -78,21 +89,77 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// Verifica se todas as 18 tabelas de domínio existem na conexão.
+/// Verifica se o banco contém **exatamente** as 18 tabelas de domínio e
+/// `schema_migrations`, rejeitando tabelas ausentes ou extras (ex.: `screenshots`).
 pub fn verify_domain_tables(conn: &Connection) -> Result<(), DomainError> {
-    for table in DOMAIN_TABLES {
+    let mut stmt = conn
+        .prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+    let found: BTreeSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| map_sqlite_err(&e))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| map_sqlite_err(&e))?;
+
+    let mut expected: BTreeSet<String> = DOMAIN_TABLES.iter().map(|s| (*s).to_owned()).collect();
+    expected.insert("schema_migrations".to_owned());
+
+    if found != expected {
+        return Err(DomainError::policy_unavailable(
+            "schema local incompleto, alterado ou com tabelas inesperadas",
+        ));
+    }
+    Ok(())
+}
+
+/// Verifica se os triggers obrigatórios de não sobreposição estão presentes.
+pub fn verify_required_triggers(conn: &Connection) -> Result<(), DomainError> {
+    for trigger in REQUIRED_TRIGGERS {
         let exists: bool = conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-                [table],
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?1)",
+                [trigger],
                 |row| row.get(0),
             )
             .map_err(|e| map_sqlite_err(&e))?;
         if !exists {
             return Err(DomainError::policy_unavailable(
-                "schema local incompleto ou corrompido",
+                "trigger obrigatório de integridade ausente no schema local",
             ));
         }
     }
     Ok(())
+}
+
+/// Verifica se `schema_migrations` contém a versão 1 e não excede
+/// [`CURRENT_SCHEMA_VERSION`].
+pub fn verify_schema_version(conn: &Connection) -> Result<(), DomainError> {
+    let has_v1: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 1)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+    if !has_v1 {
+        return Err(DomainError::policy_unavailable(
+            "versão inicial obrigatória ausente em schema_migrations",
+        ));
+    }
+
+    let max_version: Option<i64> = conn
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
+        .map_err(|e| map_sqlite_err(&e))?;
+
+    match max_version {
+        Some(v) if v == CURRENT_SCHEMA_VERSION => Ok(()),
+        _ => Err(DomainError::policy_unavailable(
+            "versão de schema incompatível com esta versão do aplicativo",
+        )),
+    }
 }

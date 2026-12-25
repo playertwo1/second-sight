@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use second_sight_core::{
-    ActivityInterval, ActivityState, AppProfile, ConsentMode, ConsentRecord, DomainError,
-    ObservationQuality, OpaqueAppId, SessionState, StopReason,
+    normalize_app_key, ActivityInterval, ActivityState, AppProfile, ConsentMode, ConsentRecord,
+    DomainError, HardDenyList, ObservationQuality, OpaqueAppId, SessionState, StopReason,
 };
 use uuid::Uuid;
 
@@ -93,7 +93,12 @@ impl Storage {
     // -------------------------------------------------------------------------
 
     /// Insere ou atualiza um perfil de aplicativo permitido (`app_profiles`).
+    ///
+    /// Defesa em profundidade: valida `app_key` via `normalize_app_key` e
+    /// `HardDenyList`, rejeitando caminhos, URLs e apps bloqueados mesmo que
+    /// chamados diretamente fora do `PolicyEngine`.
     pub fn upsert_app_profile(&self, profile: &AppProfile) -> Result<(), DomainError> {
+        validate_app_key_for_storage(&profile.app_key)?;
         let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO app_profiles (id, app_key, label, consent_scope, enabled, created_at)
@@ -220,60 +225,77 @@ impl Storage {
     }
 
     /// Recupera sessão aberta após crash encerrando em `last_heartbeat_ms` com
-    /// `stop_reason = 'crash_recovered'`, sem inventar atividade após o heartbeat (`AC09`).
+    /// `stop_reason = 'crash_recovered'`, em transação única e sem inventar
+    /// atividade após o heartbeat (`AC09`).
     pub fn recover_open_session(
         &self,
         session_id: Uuid,
         last_heartbeat_ms: u64,
     ) -> Result<StoredSession, DomainError> {
-        let ended_at = current_utc_iso();
-        let conn = self.lock_conn()?;
-        let changed = conn
-            .execute(
-                "UPDATE sessions
-                 SET state = 'OFF',
-                     ended_at = ?1,
-                     last_heartbeat_ms = MAX(last_heartbeat_ms, ?2),
-                     stop_reason = 'crash_recovered'
-                 WHERE id = ?3 AND ended_at IS NULL",
-                params![
-                    ended_at,
-                    last_heartbeat_ms as i64,
-                    session_id.as_hyphenated().to_string()
-                ],
+        let sid = session_id.as_hyphenated().to_string();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(|e| map_sqlite_err(&e))?;
+
+        let row: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT started_at, last_heartbeat_ms
+                 FROM sessions
+                 WHERE id = ?1 AND ended_at IS NULL",
+                [&sid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
+            .optional()
             .map_err(|e| map_sqlite_err(&e))?;
 
-        if changed == 0 {
-            return Err(DomainError::invalid_input(
-                "sessão não encontrada ou já encerrada",
-            ));
-        }
+        let (started_at, stored_hb_ms) =
+            row.ok_or_else(|| DomainError::invalid_input("sessão não encontrada ou já encerrada"))?;
 
-        // Remove qualquer intervalo que porventura ultrapasse o último heartbeat válido.
-        conn.execute(
-            "DELETE FROM activity_intervals
-             WHERE session_id = ?1 AND start_ms >= ?2",
-            params![
-                session_id.as_hyphenated().to_string(),
-                last_heartbeat_ms as i64
-            ],
+        let start_epoch_secs = parse_utc_iso_to_epoch_secs(&started_at)
+            .ok_or_else(|| DomainError::invalid_input("timestamp started_at inválido na sessão"))?;
+        let effective_hb_ms = (stored_hb_ms.max(0) as u64).max(last_heartbeat_ms);
+        let ended_at = epoch_secs_to_utc_iso(
+            start_epoch_secs.saturating_add((effective_hb_ms / 1_000) as i64),
+        );
+
+        tx.execute(
+            "UPDATE sessions
+             SET state = 'OFF',
+                 ended_at = ?1,
+                 last_heartbeat_ms = ?2,
+                 stop_reason = 'crash_recovered'
+             WHERE id = ?3 AND ended_at IS NULL",
+            params![ended_at, effective_hb_ms as i64, &sid],
         )
         .map_err(|e| map_sqlite_err(&e))?;
-        conn.execute(
+
+        // Remove qualquer intervalo que porventura ultrapasse o último heartbeat válido.
+        tx.execute(
+            "DELETE FROM activity_intervals
+             WHERE session_id = ?1 AND start_ms >= ?2",
+            params![&sid, last_heartbeat_ms as i64],
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+        tx.execute(
             "UPDATE activity_intervals
              SET end_ms = ?1
              WHERE session_id = ?2 AND end_ms > ?1",
-            params![
-                last_heartbeat_ms as i64,
-                session_id.as_hyphenated().to_string()
-            ],
+            params![last_heartbeat_ms as i64, &sid],
         )
         .map_err(|e| map_sqlite_err(&e))?;
 
-        drop(conn);
-        self.get_session(session_id)?
-            .ok_or_else(|| DomainError::invalid_input("sessão não encontrada após recuperação"))
+        let recovered = tx
+            .query_row(
+                "SELECT id, consent_id, state, started_at, ended_at, planned_ms, last_heartbeat_ms, stop_reason
+                 FROM sessions WHERE id = ?1",
+                [&sid],
+                map_session_row,
+            )
+            .optional()
+            .map_err(|e| map_sqlite_err(&e))?
+            .ok_or_else(|| DomainError::invalid_input("sessão não encontrada após recuperação"))?;
+
+        tx.commit().map_err(|e| map_sqlite_err(&e))?;
+        Ok(recovered)
     }
 
     /// Obtém uma sessão por ID.
@@ -398,12 +420,19 @@ impl Storage {
     }
 
     /// Registra entrada redigida na trilha `privacy_audit` (sem nomes excluídos).
+    ///
+    /// Exige que `action` e `result` sejam tokens curtos `[a-z0-9_]` (1..=64 chars).
     pub fn append_privacy_audit(
         &self,
         action: &str,
         result: &str,
         policy_version: &str,
     ) -> Result<Uuid, DomainError> {
+        if !is_valid_audit_token(action) || !is_valid_audit_token(result) {
+            return Err(DomainError::invalid_input(
+                "ação ou resultado de auditoria deve ser token curto [a-z0-9_]",
+            ));
+        }
         let id = Uuid::new_v4();
         let conn = self.lock_conn()?;
         conn.execute(
@@ -477,7 +506,52 @@ pub fn apply_and_verify_pragmas(conn: &Connection, file_backed: bool) -> Result<
         ));
     }
 
+    let secure_delete: i64 = conn
+        .query_row("PRAGMA secure_delete;", [], |row| row.get(0))
+        .map_err(|e| map_sqlite_err(&e))?;
+    if secure_delete != 1 {
+        return Err(DomainError::policy_unavailable(
+            "secure_delete obrigatório não pôde ser habilitado",
+        ));
+    }
+
+    let busy_timeout: i64 = conn
+        .query_row("PRAGMA busy_timeout;", [], |row| row.get(0))
+        .map_err(|e| map_sqlite_err(&e))?;
+    if busy_timeout < 5_000 {
+        return Err(DomainError::policy_unavailable(
+            "busy_timeout mínimo obrigatório não pôde ser habilitado",
+        ));
+    }
+
     Ok(())
+}
+
+fn validate_app_key_for_storage(raw: &str) -> Result<String, DomainError> {
+    if raw.is_empty()
+        || raw.len() > 128
+        || raw.contains(['/', '\\', ':', '?', '#', '@'])
+        || raw.chars().any(char::is_whitespace)
+    {
+        return Err(DomainError::denied_scope(
+            "chave de aplicativo inválida ou não permitida",
+        ));
+    }
+    let normalized = normalize_app_key(raw).ok_or_else(|| {
+        DomainError::denied_scope("chave de aplicativo inválida ou não permitida")
+    })?;
+    if HardDenyList::is_denied(&normalized) || HardDenyList::is_denied(raw) {
+        return Err(DomainError::denied_scope(
+            "aplicativo bloqueado pela política de privacidade",
+        ));
+    }
+    Ok(normalized)
+}
+
+fn is_valid_audit_token(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 // -----------------------------------------------------------------------------
