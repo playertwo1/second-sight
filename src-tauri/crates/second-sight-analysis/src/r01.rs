@@ -158,7 +158,7 @@ pub fn evaluate_r01(
         runs.push(current_run);
     }
 
-    let mut matches = Vec::new();
+    let mut best_by_pair: BTreeMap<UnorderedAppPair, R01Match> = BTreeMap::new();
 
     for run in runs {
         if run.len() < 2 {
@@ -192,10 +192,8 @@ pub fn evaluate_r01(
                 continue;
             }
 
-            // Encontra a melhor janela deslizante de `config.window_ms` com >= min_transitions.
-            // Usa janela por bucket `window_start_ms / config.window_ms` para evitar duplicatas
-            // sobrepostas dentro do mesmo período de 10 minutos.
-            let mut best_by_bucket: BTreeMap<u64, R01Match> = BTreeMap::new();
+            // Encontra a melhor janela deslizante de `config.window_ms` com >= min_transitions
+            // por par `(A <-> B)` em toda a sessão (sem depender de buckets de 10 min).
             let mut left = 0usize;
 
             for right in 0..transitions.len() {
@@ -215,7 +213,6 @@ pub fn evaluate_r01(
 
                 let window_start_ms = transitions[left].at_ms;
                 let window_end_ms = transitions[right].at_ms;
-                let bucket = window_start_ms.checked_div(config.window_ms).unwrap_or(0);
 
                 let mut interval_ids = Vec::new();
                 for t in &transitions[left..=right] {
@@ -260,23 +257,25 @@ pub fn evaluate_r01(
                     interval_ids,
                 };
 
-                let replace = match best_by_bucket.get(&bucket) {
+                let replace = match best_by_pair.get(&pair) {
                     None => true,
                     Some(existing) => {
                         candidate.count > existing.count
                             || (candidate.count == existing.count
                                 && candidate.coverage_bps > existing.coverage_bps)
+                            || (candidate.count == existing.count
+                                && candidate.coverage_bps == existing.coverage_bps
+                                && candidate.window_start_ms < existing.window_start_ms)
                     }
                 };
                 if replace {
-                    best_by_bucket.insert(bucket, candidate);
+                    best_by_pair.insert(pair, candidate);
                 }
             }
-
-            matches.extend(best_by_bucket.into_values());
         }
     }
 
+    let mut matches: Vec<R01Match> = best_by_pair.into_values().collect();
     matches.sort_by(|a, b| {
         b.count
             .cmp(&a.count)

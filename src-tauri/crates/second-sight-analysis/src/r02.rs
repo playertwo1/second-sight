@@ -116,7 +116,7 @@ pub fn evaluate_r02(
         runs.push(current_run);
     }
 
-    let mut matches = Vec::new();
+    let mut best_by_app: BTreeMap<OpaqueAppId, R02Match> = BTreeMap::new();
 
     for run in runs {
         if run.len() < 3 {
@@ -156,7 +156,8 @@ pub fn evaluate_r02(
                 continue;
             }
 
-            let mut best_by_bucket: BTreeMap<u64, R02Match> = BTreeMap::new();
+            // Encontra a melhor janela deslizante por `app_id` em toda a sessão
+            // (sem depender de buckets de 10 min).
             let mut left = 0usize;
 
             for right in 0..events.len() {
@@ -173,7 +174,6 @@ pub fn evaluate_r02(
 
                 let window_start_ms = events[left].at_ms;
                 let window_end_ms = events[right].end_ms;
-                let bucket = window_start_ms.checked_div(config.window_ms).unwrap_or(0);
 
                 let mut interval_ids = Vec::new();
                 let mut total_away_ms = 0u64;
@@ -212,23 +212,25 @@ pub fn evaluate_r02(
                     interval_ids,
                 };
 
-                let replace = match best_by_bucket.get(&bucket) {
+                let replace = match best_by_app.get(&app_id) {
                     None => true,
                     Some(existing) => {
                         candidate.count > existing.count
                             || (candidate.count == existing.count
                                 && candidate.coverage_bps > existing.coverage_bps)
+                            || (candidate.count == existing.count
+                                && candidate.coverage_bps == existing.coverage_bps
+                                && candidate.window_start_ms < existing.window_start_ms)
                     }
                 };
                 if replace {
-                    best_by_bucket.insert(bucket, candidate);
+                    best_by_app.insert(app_id, candidate);
                 }
             }
-
-            matches.extend(best_by_bucket.into_values());
         }
     }
 
+    let mut matches: Vec<R02Match> = best_by_app.into_values().collect();
     matches.sort_by(|a, b| {
         b.count
             .cmp(&a.count)

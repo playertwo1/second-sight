@@ -128,8 +128,8 @@ impl ReviewManager {
         for (session_id, key) in &guard.suppressed_in_session {
             engine.suppress_for_session(*session_id, key.clone());
         }
-        for (key, penalty) in &guard.cooldown_penalties {
-            engine.record_cooldown(key.clone(), *penalty);
+        for (key, dismiss_count) in &guard.cooldown_penalties {
+            engine.sync_cooldown_count(key.clone(), *dismiss_count);
         }
         Ok(())
     }
@@ -220,11 +220,13 @@ impl SuggestionService for ReviewManager {
         ) {
             if let Some(key) = guard.keys_by_id.get(&opportunity_id).cloned() {
                 let cooldown_key = key.cooldown_key();
-                guard
+                let newly_suppressed = guard
                     .suppressed_in_session
                     .insert((session_id, cooldown_key.clone()));
-                let penalty = guard.cooldown_penalties.entry(cooldown_key).or_insert(0);
-                *penalty = penalty.saturating_add(1);
+                if newly_suppressed {
+                    let penalty = guard.cooldown_penalties.entry(cooldown_key).or_insert(0);
+                    *penalty = penalty.saturating_add(1);
+                }
             }
         }
 
