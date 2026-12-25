@@ -8,3 +8,10 @@ rust-version.workspace = true
 description = "Second Sight — exportação manual MD/JSON/CSV (esqueleto em S01; implementação em S06)"
 
 [dependencies]
+second-sight-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+synthetic-fixture.workspace = true

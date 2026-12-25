@@ -8,3 +8,11 @@ rust-version.workspace = true
 description = "Second Sight — análise determinística (esqueleto em S01; regras R01–R06 em S05/S06)"
 
 [dependencies]
+second-sight-core.workspace = true
+second-sight-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+synthetic-fixture.workspace = true

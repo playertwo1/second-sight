@@ -2631,6 +2631,14 @@ dependencies = [
 [[package]]
 name = "second-sight-analysis"
 version = "0.1.0"
+dependencies = [
+ "second-sight-core",
+ "second-sight-storage",
+ "serde",
+ "serde_json",
+ "synthetic-fixture",
+ "uuid",
+]
 
 [[package]]
 name = "second-sight-core"
@@ -2644,6 +2652,13 @@ dependencies = [
 [[package]]
 name = "second-sight-export"
 version = "0.1.0"
+dependencies = [
+ "second-sight-core",
+ "serde",
+ "serde_json",
+ "synthetic-fixture",
+ "uuid",
+]
 
 [[package]]
 name = "second-sight-platform"
