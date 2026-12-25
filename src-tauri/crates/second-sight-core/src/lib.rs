@@ -13,11 +13,12 @@ pub mod traits;
 
 pub use consent::{
     ConsentManager, FakeClock, MonotonicClock, SystemMonotonicClock, DEFAULT_PREVIEW_TTL_MS,
+    MAX_IDEMPOTENCY_ENTRIES,
 };
 pub use domain::{
     ActivityInterval, ActivityState, AllowedDurationMinutes, AppProfile, AutomationPlan,
     ConsentMode, ConsentPreview, ConsentRecord, DeleteReport, DeleteScope, DoctorCheck,
-    DoctorReport, ExportFormat, ExportPreview, ExportReceipt, FeedbackVerdict,
+    DoctorReport, ExportFormat, ExportPreview, ExportReceipt, ExportSelection, FeedbackVerdict,
     MinimumActivityEvent, ObservationQuality, OpaqueAppId, Opportunity, OpportunityConfidence,
     OpportunityEvidence, OpportunityStatus, OsFlags, OsLifecycleEvent, OsState, RetentionPolicy,
     SessionAggregate, SessionSnapshot, SessionState, ShortcutItem, StopReason, TransitionPair,

@@ -323,6 +323,7 @@ pub enum OsLifecycleEvent {
     SessionUnlock,
     SessionLogoff,
     SessionDisconnect,
+    SessionReconnect,
     SystemSuspend,
     SystemResume,
     IndicatorFailed,
@@ -617,6 +618,15 @@ pub enum ExportFormat {
     Markdown,
     Json,
     Csv,
+}
+
+/// Seleção explícita do conteúdo a incluir em um preview de exportação (`S06`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportSelection {
+    Sessions(#[serde(with = "vec_uuid_serde")] Vec<Uuid>),
+    Plans(#[serde(with = "vec_uuid_serde")] Vec<Uuid>),
+    ReportRange { from_utc: String, to_utc: String },
 }
 
 /// Preview de exportação com hash antes da confirmação explícita.

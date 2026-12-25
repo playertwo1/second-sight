@@ -7,7 +7,7 @@
 //! - Nenhum evento de SO ou recuperação de erro retoma coleta automaticamente.
 //! - Operações mutáveis são idempotentes por `request_id` e serializadas por `Mutex`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -15,8 +15,8 @@ use std::time::Instant;
 use uuid::Uuid;
 
 use crate::domain::{
-    AllowedDurationMinutes, ConsentMode, OpaqueAppId, OsFlags, OsLifecycleEvent, OsState,
-    SessionSnapshot, SessionState, StopReason, SCHEMA_VERSION,
+    AllowedDurationMinutes, ConsentMode, ConsentPreview, OpaqueAppId, OsFlags, OsLifecycleEvent,
+    OsState, SessionSnapshot, SessionState, StopReason, POLICY_VERSION, SCHEMA_VERSION,
 };
 use crate::error::{DomainError, ErrorCode};
 use crate::policy::{
@@ -26,6 +26,9 @@ use crate::traits::{ConsentService, PolicyEngine};
 
 /// Tempo padrão de validade de um preview de consentimento (2 minutos).
 pub const DEFAULT_PREVIEW_TTL_MS: u64 = 120_000;
+
+/// Capacidade máxima FIFO de cada cache de idempotência.
+pub const MAX_IDEMPOTENCY_ENTRIES: usize = 64;
 
 /// Fonte de tempo monotônico para duração e expiração de sessão (`SPEC.md` §5).
 pub trait MonotonicClock: Send + Sync {
@@ -87,16 +90,98 @@ impl MonotonicClock for FakeClock {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RequestSessionParams {
+    mode: ConsentMode,
+    raw_app_keys: Vec<String>,
+    duration: AllowedDurationMinutes,
+}
+
+struct IdempotencyCache<P, V> {
+    order: VecDeque<Uuid>,
+    entries: HashMap<Uuid, (P, V)>,
+    cap: usize,
+}
+
+impl<P: PartialEq, V: Clone> IdempotencyCache<P, V> {
+    fn new(cap: usize) -> Self {
+        Self {
+            order: VecDeque::new(),
+            entries: HashMap::new(),
+            cap,
+        }
+    }
+
+    fn lookup(&self, request_id: &Uuid, params: &P) -> Result<Option<V>, DomainError> {
+        match self.entries.get(request_id) {
+            None => Ok(None),
+            Some((stored_params, value)) => {
+                if stored_params == params {
+                    Ok(Some(value.clone()))
+                } else {
+                    Err(DomainError::invalid_input(
+                        "request_id reutilizado com parâmetros divergentes",
+                    ))
+                }
+            }
+        }
+    }
+
+    fn insert(&mut self, request_id: Uuid, params: P, value: V) {
+        if let Some(entry) = self.entries.get_mut(&request_id) {
+            *entry = (params, value);
+            return;
+        }
+        if self.cap == 0 {
+            return;
+        }
+        while self.order.len() >= self.cap {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.order.push_back(request_id);
+        self.entries.insert(request_id, (params, value));
+    }
+}
+
+fn poisoned_safe_off_snapshot(reason: StopReason) -> SessionSnapshot {
+    let mut snap = SessionSnapshot::initial_off(POLICY_VERSION, String::new());
+    snap.state = SessionState::SafeOff;
+    snap.os_flags.indicator_healthy = false;
+    snap.stop_reason = Some(reason);
+    snap
+}
+
+fn os_state_severity(state: OsState) -> u8 {
+    match state {
+        OsState::Active => 0,
+        OsState::Suspended => 1,
+        OsState::Locked => 2,
+        OsState::Disconnected => 3,
+        OsState::LoggedOff => 4,
+        OsState::Unavailable => 5,
+    }
+}
+
+fn most_restrictive_os_state(a: OsState, b: OsState) -> OsState {
+    if os_state_severity(a) >= os_state_severity(b) {
+        a
+    } else {
+        b
+    }
+}
+
 struct ConsentInner {
     snapshot: SessionSnapshot,
     policy: PolicyConfig,
     policy_corrupted: bool,
-    pending_preview: Option<crate::domain::ConsentPreview>,
-    req_cache: HashMap<Uuid, crate::domain::ConsentPreview>,
-    confirm_cache: HashMap<Uuid, SessionSnapshot>,
-    pause_cache: HashMap<Uuid, SessionSnapshot>,
-    resume_cache: HashMap<Uuid, SessionSnapshot>,
-    stop_cache: HashMap<Uuid, SessionSnapshot>,
+    pending_preview: Option<ConsentPreview>,
+    req_cache: IdempotencyCache<RequestSessionParams, ConsentPreview>,
+    confirm_cache: IdempotencyCache<Uuid, SessionSnapshot>,
+    pause_cache: IdempotencyCache<Uuid, SessionSnapshot>,
+    resume_cache: IdempotencyCache<Uuid, SessionSnapshot>,
+    stop_cache: IdempotencyCache<(Uuid, StopReason), SessionSnapshot>,
 }
 
 impl ConsentInner {
@@ -104,24 +189,37 @@ impl ConsentInner {
         !self.policy_corrupted && self.policy.verify_integrity().is_ok()
     }
 
+    fn is_already_ended(&self) -> bool {
+        matches!(
+            self.snapshot.state,
+            SessionState::Off | SessionState::SafeOff
+        ) && self.snapshot.ended_at_ms.is_some()
+    }
+
     fn transition_to_safe_off(&mut self, now_ms: u64, reason: StopReason) -> SessionSnapshot {
         self.pending_preview = None;
+        let preserve_end = self.is_already_ended();
         self.snapshot.state = SessionState::SafeOff;
         self.snapshot.mode = ConsentMode::Off;
-        self.snapshot.ended_at_ms = Some(now_ms);
+        if !preserve_end {
+            self.snapshot.ended_at_ms = Some(now_ms);
+            self.snapshot.stop_reason = Some(reason);
+        }
         self.snapshot.last_heartbeat_ms = now_ms;
-        self.snapshot.stop_reason = Some(reason);
         self.snapshot.clone()
     }
 
     fn transition_to_off(&mut self, now_ms: u64, reason: StopReason) -> SessionSnapshot {
         self.pending_preview = None;
+        let preserve_end = self.is_already_ended();
         // Transição lógica Stopping -> Off concluída atomicamente sob Mutex.
         self.snapshot.state = SessionState::Off;
         self.snapshot.mode = ConsentMode::Off;
-        self.snapshot.ended_at_ms = Some(now_ms);
+        if !preserve_end {
+            self.snapshot.ended_at_ms = Some(now_ms);
+            self.snapshot.stop_reason = Some(reason);
+        }
         self.snapshot.last_heartbeat_ms = now_ms;
-        self.snapshot.stop_reason = Some(reason);
         self.snapshot.clone()
     }
 
@@ -130,6 +228,37 @@ impl ConsentInner {
             self.snapshot.state,
             SessionState::ConsentPending | SessionState::ActiveMetadata | SessionState::Paused
         )
+    }
+
+    fn ensure_policy_and_os_active(&mut self, now_ms: u64) -> Result<(), DomainError> {
+        if !self.is_policy_ok() {
+            if self.has_live_session_or_preview() {
+                self.transition_to_safe_off(now_ms, StopReason::PolicyFailure);
+            }
+            return Err(DomainError::policy_unavailable(
+                "política indisponível ou corrompida",
+            ));
+        }
+
+        match self.snapshot.os_flags.to_effective_os_state() {
+            OsState::Active => Ok(()),
+            OsState::Unavailable => {
+                if self.has_live_session_or_preview() {
+                    self.transition_to_safe_off(now_ms, StopReason::IndicatorFailure);
+                }
+                Err(DomainError::policy_unavailable(
+                    "indicador de consentimento indisponível",
+                ))
+            }
+            _ => {
+                if self.has_live_session_or_preview() {
+                    self.transition_to_safe_off(now_ms, StopReason::SessionLocked);
+                }
+                Err(DomainError::locked(
+                    "sistema bloqueado ou indisponível para autorizar operação",
+                ))
+            }
+        }
     }
 }
 
@@ -151,11 +280,11 @@ impl<C: MonotonicClock> ConsentManager<C> {
             policy,
             policy_corrupted,
             pending_preview: None,
-            req_cache: HashMap::new(),
-            confirm_cache: HashMap::new(),
-            pause_cache: HashMap::new(),
-            resume_cache: HashMap::new(),
-            stop_cache: HashMap::new(),
+            req_cache: IdempotencyCache::new(MAX_IDEMPOTENCY_ENTRIES),
+            confirm_cache: IdempotencyCache::new(MAX_IDEMPOTENCY_ENTRIES),
+            pause_cache: IdempotencyCache::new(MAX_IDEMPOTENCY_ENTRIES),
+            resume_cache: IdempotencyCache::new(MAX_IDEMPOTENCY_ENTRIES),
+            stop_cache: IdempotencyCache::new(MAX_IDEMPOTENCY_ENTRIES),
         };
         Self {
             clock,
@@ -169,24 +298,25 @@ impl<C: MonotonicClock> ConsentManager<C> {
             .map_err(|_| DomainError::policy_unavailable("estado de consentimento indisponível"))
     }
 
-    /// Retorna o snapshot atual da sessão.
+    /// Retorna o snapshot atual da sessão (em caso de mutex envenenado, `SafeOff` fail-closed).
     #[must_use]
     pub fn snapshot(&self) -> SessionSnapshot {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .snapshot
-            .clone()
+        match self.inner.lock() {
+            Ok(inner) => inner.snapshot.clone(),
+            Err(_) => poisoned_safe_off_snapshot(StopReason::PolicyFailure),
+        }
     }
 
     /// Retorna as flags atuais de ciclo de vida do SO.
     #[must_use]
     pub fn os_flags(&self) -> OsFlags {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .snapshot
-            .os_flags
+        match self.inner.lock() {
+            Ok(inner) => inner.snapshot.os_flags,
+            Err(_) => OsFlags {
+                indicator_healthy: false,
+                ..OsFlags::default()
+            },
+        }
     }
 
     /// Retorna o [`OsState`] efetivo derivado das flags atuais.
@@ -198,20 +328,19 @@ impl<C: MonotonicClock> ConsentManager<C> {
     /// Indica se a política atual está íntegra e não marcada como corrompida.
     #[must_use]
     pub fn is_policy_healthy(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_policy_ok()
+        match self.inner.lock() {
+            Ok(inner) => inner.is_policy_ok(),
+            Err(_) => false,
+        }
     }
 
     /// Retorna uma cópia da configuração de política atual.
     #[must_use]
     pub fn policy(&self) -> PolicyConfig {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .policy
-            .clone()
+        match self.inner.lock() {
+            Ok(inner) => inner.policy.clone(),
+            Err(_) => PolicyConfig::corrupted(),
+        }
     }
 
     /// Solicita preview de sessão de metadados (idempotente por `request_id`).
@@ -221,13 +350,41 @@ impl<C: MonotonicClock> ConsentManager<C> {
         mode: ConsentMode,
         raw_app_keys: Vec<String>,
         duration: AllowedDurationMinutes,
-    ) -> Result<crate::domain::ConsentPreview, DomainError> {
+    ) -> Result<ConsentPreview, DomainError> {
         let mut inner = self.lock_inner()?;
-        if let Some(cached) = inner.req_cache.get(&request_id) {
-            return Ok(cached.clone());
-        }
-
         let now = self.clock.now_ms();
+        let params = RequestSessionParams {
+            mode,
+            raw_app_keys: raw_app_keys.clone(),
+            duration,
+        };
+
+        if let Some(cached) = inner.req_cache.lookup(&request_id, &params)? {
+            inner.ensure_policy_and_os_active(now)?;
+            if inner.snapshot.state != SessionState::ConsentPending {
+                return Err(DomainError::consent_required(
+                    "pedido de consentimento não está mais pendente",
+                ));
+            }
+            if inner.pending_preview.as_ref().map(|p| p.preview_id) != Some(cached.preview_id) {
+                return Err(DomainError::consent_required(
+                    "preview de consentimento não corresponde ao pedido pendente",
+                ));
+            }
+            if now >= cached.expires_at_ms {
+                inner.transition_to_off(now, StopReason::Expired);
+                return Err(DomainError::session_expired(
+                    "preview de consentimento expirado",
+                ));
+            }
+            if cached.policy_scope_sha256 != inner.policy.scope_hash() {
+                inner.transition_to_off(now, StopReason::ScopeChanged);
+                return Err(DomainError::denied_scope(
+                    "escopo de política alterado; solicite novo consentimento",
+                ));
+            }
+            return Ok(cached);
+        }
 
         if !inner.is_policy_ok() {
             inner.transition_to_safe_off(now, StopReason::PolicyFailure);
@@ -297,10 +454,15 @@ impl<C: MonotonicClock> ConsentManager<C> {
                     "aplicativo pertencente a categoria bloqueada",
                 ));
             }
+            if !inner.policy.allows_normalized_key(&normalized) {
+                return Err(DomainError::denied_scope(
+                    "aplicativo não autorizado pela política vigente",
+                ));
+            }
             allowed_app_ids.insert(OpaqueAppId::from_normalized_key(&normalized));
         }
 
-        let preview = crate::domain::ConsentPreview {
+        let preview = ConsentPreview {
             preview_id: Uuid::new_v4(),
             schema_version: SCHEMA_VERSION,
             policy_version: inner.policy.policy_version.clone(),
@@ -315,13 +477,18 @@ impl<C: MonotonicClock> ConsentManager<C> {
         inner.pending_preview = Some(preview.clone());
         inner.snapshot.state = SessionState::ConsentPending;
         inner.snapshot.mode = ConsentMode::Off;
+        inner.snapshot.session_id = None;
+        inner.snapshot.consent_id = None;
         inner.snapshot.allowed_app_ids = allowed_app_ids;
         inner.snapshot.planned_ms = duration.as_ms();
+        inner.snapshot.started_at_ms = None;
+        inner.snapshot.expires_at_ms = 0;
+        inner.snapshot.ended_at_ms = None;
         inner.snapshot.policy_version = inner.policy.policy_version.clone();
         inner.snapshot.policy_scope_sha256 = inner.policy.scope_hash();
         inner.snapshot.last_heartbeat_ms = now;
         inner.snapshot.stop_reason = None;
-        inner.req_cache.insert(request_id, preview.clone());
+        inner.req_cache.insert(request_id, params, preview.clone());
 
         Ok(preview)
     }
@@ -333,11 +500,29 @@ impl<C: MonotonicClock> ConsentManager<C> {
         preview_id: Uuid,
     ) -> Result<SessionSnapshot, DomainError> {
         let mut inner = self.lock_inner()?;
-        if let Some(cached) = inner.confirm_cache.get(&request_id) {
-            return Ok(cached.clone());
-        }
-
         let now = self.clock.now_ms();
+
+        if let Some(cached) = inner.confirm_cache.lookup(&request_id, &preview_id)? {
+            inner.ensure_policy_and_os_active(now)?;
+            if inner.snapshot.state != SessionState::ActiveMetadata
+                || inner.snapshot.session_id != cached.session_id
+            {
+                return Err(DomainError::consent_required(
+                    "sessão confirmada não está mais ativa",
+                ));
+            }
+            if now >= inner.snapshot.expires_at_ms {
+                inner.transition_to_off(now, StopReason::Expired);
+                return Err(DomainError::session_expired("sessão expirada"));
+            }
+            if inner.snapshot.policy_scope_sha256 != inner.policy.scope_hash() {
+                inner.transition_to_off(now, StopReason::ScopeChanged);
+                return Err(DomainError::denied_scope(
+                    "escopo alterado exige novo consentimento",
+                ));
+            }
+            return Ok(cached);
+        }
 
         if !inner.is_policy_ok() {
             inner.transition_to_safe_off(now, StopReason::PolicyFailure);
@@ -417,7 +602,9 @@ impl<C: MonotonicClock> ConsentManager<C> {
         };
 
         inner.snapshot = snapshot.clone();
-        inner.confirm_cache.insert(request_id, snapshot.clone());
+        inner
+            .confirm_cache
+            .insert(request_id, preview_id, snapshot.clone());
         Ok(snapshot)
     }
 
@@ -428,8 +615,8 @@ impl<C: MonotonicClock> ConsentManager<C> {
         session_id: Uuid,
     ) -> Result<SessionSnapshot, DomainError> {
         let mut inner = self.lock_inner()?;
-        if let Some(cached) = inner.pause_cache.get(&request_id) {
-            return Ok(cached.clone());
+        if let Some(cached) = inner.pause_cache.lookup(&request_id, &session_id)? {
+            return Ok(cached);
         }
 
         if inner.snapshot.state != SessionState::ActiveMetadata {
@@ -452,7 +639,9 @@ impl<C: MonotonicClock> ConsentManager<C> {
         inner.snapshot.state = SessionState::Paused;
         inner.snapshot.last_heartbeat_ms = now;
         let snapshot = inner.snapshot.clone();
-        inner.pause_cache.insert(request_id, snapshot.clone());
+        inner
+            .pause_cache
+            .insert(request_id, session_id, snapshot.clone());
         Ok(snapshot)
     }
 
@@ -466,36 +655,31 @@ impl<C: MonotonicClock> ConsentManager<C> {
         session_id: Uuid,
     ) -> Result<SessionSnapshot, DomainError> {
         let mut inner = self.lock_inner()?;
-        if let Some(cached) = inner.resume_cache.get(&request_id) {
-            return Ok(cached.clone());
-        }
-
         let now = self.clock.now_ms();
 
-        if !inner.is_policy_ok() {
-            inner.transition_to_safe_off(now, StopReason::PolicyFailure);
-            return Err(DomainError::policy_unavailable(
-                "política indisponível ou corrompida",
-            ));
+        if let Some(cached) = inner.resume_cache.lookup(&request_id, &session_id)? {
+            inner.ensure_policy_and_os_active(now)?;
+            if inner.snapshot.state != SessionState::ActiveMetadata
+                || inner.snapshot.session_id != Some(session_id)
+            {
+                return Err(DomainError::consent_required(
+                    "sessão retomada não está mais ativa",
+                ));
+            }
+            if now >= inner.snapshot.expires_at_ms {
+                inner.transition_to_off(now, StopReason::Expired);
+                return Err(DomainError::session_expired("sessão expirada"));
+            }
+            if inner.snapshot.policy_scope_sha256 != inner.policy.scope_hash() {
+                inner.transition_to_off(now, StopReason::ScopeChanged);
+                return Err(DomainError::denied_scope(
+                    "escopo alterado exige novo consentimento",
+                ));
+            }
+            return Ok(cached);
         }
 
-        match inner.snapshot.os_flags.to_effective_os_state() {
-            OsState::Active => {}
-            OsState::Unavailable => {
-                inner.transition_to_safe_off(now, StopReason::IndicatorFailure);
-                return Err(DomainError::policy_unavailable(
-                    "indicador de consentimento indisponível",
-                ));
-            }
-            _ => {
-                if inner.has_live_session_or_preview() {
-                    inner.transition_to_safe_off(now, StopReason::SessionLocked);
-                }
-                return Err(DomainError::locked(
-                    "retomada bloqueada enquanto sistema estiver indisponível",
-                ));
-            }
-        }
+        inner.ensure_policy_and_os_active(now)?;
 
         if inner.snapshot.state != SessionState::Paused {
             return Err(DomainError::consent_required(
@@ -523,7 +707,9 @@ impl<C: MonotonicClock> ConsentManager<C> {
         inner.snapshot.state = SessionState::ActiveMetadata;
         inner.snapshot.last_heartbeat_ms = now;
         let snapshot = inner.snapshot.clone();
-        inner.resume_cache.insert(request_id, snapshot.clone());
+        inner
+            .resume_cache
+            .insert(request_id, session_id, snapshot.clone());
         Ok(snapshot)
     }
 
@@ -535,8 +721,9 @@ impl<C: MonotonicClock> ConsentManager<C> {
         reason: StopReason,
     ) -> Result<SessionSnapshot, DomainError> {
         let mut inner = self.lock_inner()?;
-        if let Some(cached) = inner.stop_cache.get(&request_id) {
-            return Ok(cached.clone());
+        let params = (session_id, reason);
+        if let Some(cached) = inner.stop_cache.lookup(&request_id, &params)? {
+            return Ok(cached);
         }
 
         if !inner.has_live_session_or_preview() {
@@ -555,35 +742,46 @@ impl<C: MonotonicClock> ConsentManager<C> {
 
         let now = self.clock.now_ms();
         let snapshot = inner.transition_to_off(now, reason);
-        inner.stop_cache.insert(request_id, snapshot.clone());
+        inner
+            .stop_cache
+            .insert(request_id, params, snapshot.clone());
         Ok(snapshot)
     }
 
-    /// Verifica expiração monotônica e encerra para `OFF` se o prazo foi atingido.
+    /// Verifica expiração monotônica de sessão ou preview pendente e encerra para `OFF`.
     #[must_use]
     pub fn tick_expiration(&self) -> Option<SessionSnapshot> {
         let mut inner = self.inner.lock().ok()?;
-        if !matches!(
-            inner.snapshot.state,
-            SessionState::ActiveMetadata | SessionState::Paused
-        ) {
-            return None;
-        }
         let now = self.clock.now_ms();
-        if now >= inner.snapshot.expires_at_ms {
-            Some(inner.transition_to_off(now, StopReason::Expired))
-        } else {
-            None
+        match inner.snapshot.state {
+            SessionState::ConsentPending => {
+                let expired = inner
+                    .pending_preview
+                    .as_ref()
+                    .map_or(true, |preview| now >= preview.expires_at_ms);
+                if expired {
+                    Some(inner.transition_to_off(now, StopReason::Expired))
+                } else {
+                    None
+                }
+            }
+            SessionState::ActiveMetadata | SessionState::Paused => {
+                if now >= inner.snapshot.expires_at_ms {
+                    Some(inner.transition_to_off(now, StopReason::Expired))
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
     /// Aplica evento de ciclo de vida do SO ou falha de indicador/política (fail-closed).
     #[must_use]
     pub fn handle_os_event(&self, event: OsLifecycleEvent) -> SessionSnapshot {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(mut inner) = self.inner.lock() else {
+            return poisoned_safe_off_snapshot(StopReason::PolicyFailure);
+        };
         let now = self.clock.now_ms();
 
         match event {
@@ -608,6 +806,11 @@ impl<C: MonotonicClock> ConsentManager<C> {
                 if inner.has_live_session_or_preview() {
                     inner.transition_to_safe_off(now, StopReason::SessionDisconnected);
                 }
+            }
+            OsLifecycleEvent::SessionReconnect => {
+                // Limpa APENAS `disconnected`; preserva `locked`, `suspended` e `logged_off`.
+                inner.snapshot.os_flags.disconnected = false;
+                // Nunca retoma automaticamente.
             }
             OsLifecycleEvent::SystemSuspend => {
                 inner.snapshot.os_flags.suspended = true;
@@ -640,10 +843,9 @@ impl<C: MonotonicClock> ConsentManager<C> {
     /// Força transição imediata para `SAFE_OFF` com o motivo informado.
     #[must_use]
     pub fn force_safe_off(&self, reason: StopReason) -> SessionSnapshot {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(mut inner) = self.inner.lock() else {
+            return poisoned_safe_off_snapshot(reason);
+        };
         let now = self.clock.now_ms();
         inner.transition_to_safe_off(now, reason)
     }
@@ -770,6 +972,52 @@ impl<C: MonotonicClock> PolicyEngine for ConsentManager<C> {
                 reason: ErrorCode::PolicyUnavailable,
             };
         }
-        evaluate_policy(&inner.policy, snapshot, app_key, mode, os_state, now_ms)
+        if inner.snapshot.state != SessionState::ActiveMetadata
+            || inner.snapshot.mode != ConsentMode::Metadata
+        {
+            return PolicyDecision::Deny {
+                reason: ErrorCode::ConsentRequired,
+            };
+        }
+        if snapshot.session_id != inner.snapshot.session_id
+            || snapshot.consent_id != inner.snapshot.consent_id
+            || snapshot.policy_scope_sha256 != inner.snapshot.policy_scope_sha256
+        {
+            return PolicyDecision::Deny {
+                reason: ErrorCode::ConsentRequired,
+            };
+        }
+
+        let effective_os_state =
+            most_restrictive_os_state(inner.snapshot.os_flags.to_effective_os_state(), os_state);
+        match effective_os_state {
+            OsState::Active => {}
+            OsState::Unavailable => {
+                return PolicyDecision::Deny {
+                    reason: ErrorCode::PolicyUnavailable,
+                };
+            }
+            _ => {
+                return PolicyDecision::Deny {
+                    reason: ErrorCode::Locked,
+                };
+            }
+        }
+
+        let effective_now = now_ms.max(self.clock.now_ms());
+        if effective_now >= inner.snapshot.expires_at_ms {
+            return PolicyDecision::Deny {
+                reason: ErrorCode::SessionExpired,
+            };
+        }
+
+        evaluate_policy(
+            &inner.policy,
+            &inner.snapshot,
+            app_key,
+            mode,
+            effective_os_state,
+            effective_now,
+        )
     }
 }
