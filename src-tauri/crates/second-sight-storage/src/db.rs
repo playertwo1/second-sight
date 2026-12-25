@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::acl::{apply_user_only_acl, default_db_path};
 use crate::error::{map_io_err, map_sqlite_err};
-use crate::migrations::{run_migrations, verify_domain_tables};
+use crate::migrations::{run_migrations, verify_domain_tables, verify_required_triggers};
 
 /// Registro persistido de sessão (`sessions`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +65,7 @@ impl Storage {
         apply_and_verify_pragmas(&conn, true)?;
         run_migrations(&mut conn)?;
         verify_domain_tables(&conn)?;
+        verify_required_triggers(&conn)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -77,6 +78,7 @@ impl Storage {
         apply_and_verify_pragmas(&conn, false)?;
         run_migrations(&mut conn)?;
         verify_domain_tables(&conn)?;
+        verify_required_triggers(&conn)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -99,8 +101,8 @@ impl Storage {
     /// `HardDenyList`, rejeitando caminhos, URLs e apps bloqueados mesmo que
     /// chamados diretamente fora do `PolicyEngine`.
     pub fn upsert_app_profile(&self, profile: &AppProfile) -> Result<(), DomainError> {
-        validate_app_key_for_storage(&profile.app_key)?;
-        validate_app_label_for_storage(&profile.label)?;
+        let normalized_key = validate_app_key_for_storage(&profile.app_key)?;
+        let sanitized_label = validate_app_label_for_storage(&profile.label)?;
         let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO app_profiles (id, app_key, label, consent_scope, enabled, created_at)
@@ -112,8 +114,8 @@ impl Storage {
                  enabled = excluded.enabled",
             params![
                 profile.id.as_hyphenated(),
-                profile.app_key,
-                profile.label,
+                normalized_key,
+                sanitized_label,
                 consent_mode_to_str(profile.consent_scope),
                 i64::from(profile.enabled),
                 profile.created_at,
@@ -556,18 +558,19 @@ fn validate_app_key_for_storage(raw: &str) -> Result<String, DomainError> {
     Ok(normalized)
 }
 
-fn validate_app_label_for_storage(label: &str) -> Result<(), DomainError> {
-    let trimmed = label.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 64
-        || trimmed.contains(['/', '\\', ':', '?', '#', '@'])
-        || trimmed.chars().any(char::is_control)
-    {
+fn validate_app_label_for_storage(label: &str) -> Result<String, DomainError> {
+    if label.len() > 64 || label.chars().any(char::is_control) {
         return Err(DomainError::denied_scope(
             "rótulo de aplicativo inválido ou com caracteres proibidos",
         ));
     }
-    Ok(())
+    let trimmed = label.trim();
+    if trimmed.is_empty() || trimmed.contains(['/', '\\', ':', '?', '#', '@']) {
+        return Err(DomainError::denied_scope(
+            "rótulo de aplicativo inválido ou com caracteres proibidos",
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn is_valid_audit_token(s: &str) -> bool {

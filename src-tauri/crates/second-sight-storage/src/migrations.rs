@@ -117,7 +117,7 @@ pub fn verify_domain_tables(conn: &Connection) -> Result<(), DomainError> {
     let mut stmt = conn
         .prepare(
             "SELECT name FROM sqlite_master
-             WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+             WHERE type = 'table' AND name NOT GLOB 'sqlite_*'",
         )
         .map_err(|e| map_sqlite_err(&e))?;
     let found: BTreeSet<String> = stmt
@@ -143,12 +143,40 @@ pub fn verify_domain_tables(conn: &Connection) -> Result<(), DomainError> {
             ));
         }
     }
+    let view_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'view'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+    if view_count != 0 {
+        return Err(DomainError::policy_unavailable(
+            "views inesperadas encontradas no schema local",
+        ));
+    }
     Ok(())
 }
 
-/// Verifica se os triggers obrigatórios de não sobreposição estão presentes e
-/// mantêm a definição SQL exata do schema oficial.
+/// Verifica se o banco contém **exatamente** os triggers obrigatórios de não sobreposição
+/// com a definição SQL exata do schema oficial (rejeitando triggers ausentes, adulterados ou extras).
 pub fn verify_required_triggers(conn: &Connection) -> Result<(), DomainError> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+        .map_err(|e| map_sqlite_err(&e))?;
+    let found_triggers: BTreeSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| map_sqlite_err(&e))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| map_sqlite_err(&e))?;
+    let expected_triggers: BTreeSet<String> =
+        REQUIRED_TRIGGERS.iter().map(|s| (*s).to_owned()).collect();
+    if found_triggers != expected_triggers {
+        return Err(DomainError::policy_unavailable(
+            "conjunto de triggers diverge do schema oficial do Second Sight",
+        ));
+    }
+
     let reference = build_reference_connection()?;
     for trigger in REQUIRED_TRIGGERS {
         let expected_sql: String = reference

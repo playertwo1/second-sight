@@ -59,10 +59,22 @@ impl Storage {
                         .map_err(|e| map_sqlite_err(&e))? as u64;
                     tx.execute("DELETE FROM transition_pairs WHERE session_id = ?1", [&sid])
                         .map_err(|e| map_sqlite_err(&e))?;
-                    // ON DELETE CASCADE limpa opportunity_evidence e feedback.
+                    // Remove apenas oportunidades não confirmadas, fora de trial/measured e sem nota voluntária (SPEC §3.2 / ADR-002).
                     deleted_opportunities +=
-                        tx.execute("DELETE FROM opportunities WHERE session_id = ?1", [&sid])
-                            .map_err(|e| map_sqlite_err(&e))? as u64;
+                        tx.execute(
+                            "DELETE FROM opportunities
+                             WHERE session_id = ?1
+                               AND confidence <> 'confirmed'
+                               AND status NOT IN ('trial', 'measured')
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM feedback f
+                                   WHERE f.opportunity_id = opportunities.id
+                                     AND f.note IS NOT NULL
+                                     AND TRIM(f.note) <> ''
+                               )",
+                            [&sid],
+                        )
+                        .map_err(|e| map_sqlite_err(&e))? as u64;
                 }
             }
             RetentionPolicy::Days1 | RetentionPolicy::Days7 | RetentionPolicy::Days30 => {
@@ -97,10 +109,19 @@ impl Storage {
                 )
                 .map_err(|e| map_sqlite_err(&e))?;
 
+                // Preserva sugestões confirmadas, trials/measured e oportunidades com nota voluntária (SPEC §3.2 / ADR-002).
                 deleted_opportunities +=
                     tx.execute(
                         "DELETE FROM opportunities
-                         WHERE session_id IN (SELECT id FROM sessions WHERE started_at < ?1)",
+                         WHERE session_id IN (SELECT id FROM sessions WHERE started_at < ?1)
+                           AND confidence <> 'confirmed'
+                           AND status NOT IN ('trial', 'measured')
+                           AND NOT EXISTS (
+                               SELECT 1 FROM feedback f
+                               WHERE f.opportunity_id = opportunities.id
+                                 AND f.note IS NOT NULL
+                                 AND TRIM(f.note) <> ''
+                           )",
                         [&agg_cutoff],
                     )
                     .map_err(|e| map_sqlite_err(&e))? as u64;
@@ -246,6 +267,24 @@ impl PrivacyService for Storage {
                             .prepare(
                                 "SELECT DISTINCT session_id FROM transition_pairs
                                  WHERE from_app_id = ?1 OR to_app_id = ?1",
+                            )
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        let rows = stmt
+                            .query_map([&aid], |r| r.get::<_, String>(0))
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        for row in rows {
+                            affected_sessions.insert(row.map_err(|e| map_sqlite_err(&e))?);
+                        }
+                    }
+
+                    // Também localiza sessões via consent_apps para cobrir oportunidades que
+                    // sobreviveram à retenção de intervalos e agregados (R1 + N2).
+                    {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT DISTINCT s.id FROM sessions s
+                                 JOIN consent_apps ca ON ca.consent_id = s.consent_id
+                                 WHERE ca.app_id = ?1",
                             )
                             .map_err(|e| map_sqlite_err(&e))?;
                         let rows = stmt

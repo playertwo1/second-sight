@@ -1685,4 +1685,148 @@ fn n2_delete_app_after_interval_retention_and_strict_schema_defenses() {
             .expect("add forbidden col");
     }
     assert!(storage.restore_from(&tampered_col_path).is_err());
+
+    // 5. Rejeita tabela disfarçada `sqliteXscreenshots` (GLOB vs LIKE) e label com controle/excesso.
+    let fake_sqlite_path = dir_path.join("fake_sqlite.db");
+    storage
+        .backup_to(&fake_sqlite_path)
+        .expect("backup for fake sqlite table");
+    {
+        let raw = Connection::open(&fake_sqlite_path).expect("open fake sqlite");
+        raw.execute_batch("CREATE TABLE sqliteXscreenshots (id TEXT, img BLOB);")
+            .expect("create sqliteXscreenshots");
+    }
+    assert!(storage.restore_from(&fake_sqlite_path).is_err());
+
+    let control_label = make_profile("editor", "\nEditor\t");
+    assert_eq!(
+        storage.upsert_app_profile(&control_label).unwrap_err().code,
+        ErrorCode::DeniedScope
+    );
+    let huge_label = make_profile("editor", &format!("{}Editor", " ".repeat(100)));
+    assert_eq!(
+        storage.upsert_app_profile(&huge_label).unwrap_err().code,
+        ErrorCode::DeniedScope
+    );
+}
+
+#[test]
+fn r1_retention_preserves_confirmed_trial_measured_and_noted_opportunities_and_delete_app_still_removes_them(
+) {
+    let dir_path = temp_dir("r1-retention-confirmed");
+    let _guard = TempDirGuard(dir_path.clone());
+    let db_path = dir_path.join("second_sight.db");
+    let storage = Storage::open(&db_path).expect("open storage");
+
+    let editor = make_profile("editor", "Editor");
+    storage.upsert_app_profile(&editor).expect("upsert editor");
+    let consent = make_consent(&[editor.id]);
+    storage
+        .insert_consent_record(&consent)
+        .expect("insert consent");
+
+    let session_id = Uuid::new_v4();
+    let old_start = "2026-11-10T10:00:00Z";
+    let now_utc = "2026-12-20T10:00:00Z";
+    storage
+        .create_session(&StoredSession {
+            id: session_id,
+            consent_id: consent.id,
+            state: SessionState::Off,
+            started_at: old_start.to_owned(),
+            ended_at: Some("2026-11-10T10:30:00Z".to_owned()),
+            planned_ms: 1_800_000,
+            last_heartbeat_ms: 5_000,
+            stop_reason: Some(StopReason::UserStopped),
+        })
+        .expect("create session");
+
+    let rule_id = Uuid::new_v4().as_hyphenated().to_string();
+    let opp_candidate = Uuid::new_v4().as_hyphenated().to_string();
+    let opp_confirmed = Uuid::new_v4().as_hyphenated().to_string();
+    let opp_noted = Uuid::new_v4().as_hyphenated().to_string();
+    let opp_measured = Uuid::new_v4().as_hyphenated().to_string();
+    {
+        let raw = Connection::open(&db_path).expect("raw conn");
+        raw.execute(
+            "INSERT INTO rule_versions (id, rule_key, version, parameters_json, enabled)
+             VALUES (?1, 'r1_rule', 1, '{}', 1)",
+            [&rule_id],
+        )
+        .expect("rule");
+        let sid = session_id.as_hyphenated().to_string();
+        raw.execute(
+            "INSERT INTO opportunities (id, rule_version_id, session_id, kind, hypothesis, confidence, status, created_at)
+             VALUES (?1, ?2, ?3, 'k', 'cand', 'low', 'candidate', ?4)",
+            rusqlite::params![&opp_candidate, &rule_id, &sid, old_start],
+        )
+        .expect("opp_candidate");
+        raw.execute(
+            "INSERT INTO opportunities (id, rule_version_id, session_id, kind, hypothesis, confidence, status, created_at)
+             VALUES (?1, ?2, ?3, 'k', 'conf', 'confirmed', 'actionable', ?4)",
+            rusqlite::params![&opp_confirmed, &rule_id, &sid, old_start],
+        )
+        .expect("opp_confirmed");
+        raw.execute(
+            "INSERT INTO opportunities (id, rule_version_id, session_id, kind, hypothesis, confidence, status, created_at)
+             VALUES (?1, ?2, ?3, 'k', 'noted', 'medium', 'candidate', ?4)",
+            rusqlite::params![&opp_noted, &rule_id, &sid, old_start],
+        )
+        .expect("opp_noted");
+        raw.execute(
+            "INSERT INTO feedback (opportunity_id, verdict, note, updated_at)
+             VALUES (?1, 'useful', 'nota voluntaria do usuario', ?2)",
+            rusqlite::params![&opp_noted, old_start],
+        )
+        .expect("feedback note");
+        raw.execute(
+            "INSERT INTO opportunities (id, rule_version_id, session_id, kind, hypothesis, confidence, status, created_at)
+             VALUES (?1, ?2, ?3, 'k', 'meas', 'medium', 'measured', ?4)",
+            rusqlite::params![&opp_measured, &rule_id, &sid, old_start],
+        )
+        .expect("opp_measured");
+    }
+
+    // Retenção Days1 (e EndOfSession) deve apagar SOMENTE a candidata sem nota e preservar as outras 3.
+    let ret = storage
+        .apply_retention(RetentionPolicy::Days1, now_utc, None)
+        .expect("retention Days1");
+    assert_eq!(ret.deleted_opportunities, 1);
+
+    let ret_eos = storage
+        .apply_retention(RetentionPolicy::EndOfSession, now_utc, Some(session_id))
+        .expect("retention EndOfSession");
+    assert_eq!(ret_eos.deleted_opportunities, 0);
+
+    {
+        let raw = Connection::open(&db_path).expect("raw conn");
+        let opp_cnt: i64 = raw
+            .query_row("SELECT COUNT(*) FROM opportunities", [], |r| r.get(0))
+            .expect("opp cnt");
+        let fb_cnt: i64 = raw
+            .query_row("SELECT COUNT(*) FROM feedback", [], |r| r.get(0))
+            .expect("fb cnt");
+        assert_eq!(
+            opp_cnt, 3,
+            "confirmada, com nota e measured devem sobreviver"
+        );
+        assert_eq!(fb_cnt, 1, "nota voluntária do usuário deve sobreviver");
+    }
+
+    // Exclusão explícita DeleteScope::App deve localizar a sessão via consent_apps e apagar as 3 restantes!
+    let del = storage
+        .delete(DeleteScope::App { app_id: editor.id }, true)
+        .expect("delete editor");
+    assert_eq!(del.deleted_opportunities, 3);
+    {
+        let raw = Connection::open(&db_path).expect("raw conn");
+        let opp_cnt: i64 = raw
+            .query_row("SELECT COUNT(*) FROM opportunities", [], |r| r.get(0))
+            .expect("opp cnt");
+        let fb_cnt: i64 = raw
+            .query_row("SELECT COUNT(*) FROM feedback", [], |r| r.get(0))
+            .expect("fb cnt");
+        assert_eq!(opp_cnt, 0);
+        assert_eq!(fb_cnt, 0);
+    }
 }
