@@ -263,13 +263,15 @@ export function reportsGetWeeklyKpis(opportunityIds?: string[]): Promise<WeeklyR
 
 export function exportPreview(args: {
   format: ExportFormat;
-  destination?: string | null;
+  destination: string;
   includePlans?: boolean;
+  sessionIds?: string[] | null;
 }): Promise<ExportPreviewDto> {
   return getTransport().invoke<ExportPreviewDto>("export_preview", {
     format: args.format,
-    destination: args.destination ?? null,
+    destination: args.destination,
     includePlans: args.includePlans ?? false,
+    sessionIds: args.sessionIds ?? null,
   });
 }
 

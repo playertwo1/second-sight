@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { AutomationPlanDto, ScreenId } from "../ipc/types";
+import type { AutomationPlanDto } from "../ipc/types";
 
 interface AutomationsPageProps {
   plans: AutomationPlanDto[];
@@ -10,7 +10,7 @@ interface AutomationsPageProps {
     safeTemplateId: string;
   }) => Promise<void>;
   onDiscardPlan: (planId: string) => Promise<void>;
-  onNavigate: (screen: ScreenId) => void;
+  onExportPlans: () => void;
 }
 
 const TEMPLATE_OPTIONS = [
@@ -25,7 +25,7 @@ export function AutomationsPage({
   busyAction,
   onDraftPlan,
   onDiscardPlan,
-  onNavigate,
+  onExportPlans,
 }: AutomationsPageProps) {
   const [description, setDescription] = useState("");
   const [templateId, setTemplateId] = useState("manual_checklist");
@@ -199,7 +199,7 @@ export function AutomationsPage({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onNavigate("reports")}
+                    onClick={onExportPlans}
                     className="btn-secondary rounded-lg px-3 py-1.5 text-xs"
                   >
                     Exportar

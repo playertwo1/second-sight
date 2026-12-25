@@ -24,8 +24,12 @@ interface PrivacyPageProps {
 const RETENTION_OPTIONS: Array<{ value: RetentionPolicy; label: string; hint: string }> = [
   { value: "end_of_session", label: "Ao encerrar", hint: "Remove intervalos ao fechar sessão" },
   { value: "days1", label: "1 dia", hint: "Retenção curta de 24 horas" },
-  { value: "days7", label: "7 dias", hint: "Padrão recomendado (ADR-002)" },
-  { value: "days30", label: "30 dias", hint: "Apenas agregados (intervalos até 7d)" },
+  { value: "days7", label: "7 dias", hint: "Intervalos e agregados por 7 dias" },
+  {
+    value: "days30",
+    label: "30 dias",
+    hint: "Padrão recomendado — ADR-002; intervalos brutos expiram em 7 dias",
+  },
 ];
 
 type DeleteMode = "session" | "older_than_days" | "all_data";
@@ -46,6 +50,10 @@ export function PrivacyPage({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteMode, setDeleteMode] = useState<DeleteMode>("all_data");
   const [deleteDays, setDeleteDays] = useState(7);
+
+  // Modal de confirmação explícita para restauração de backup local (P2).
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [restoreConfirmed, setRestoreConfirmed] = useState(false);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -116,10 +124,13 @@ export function PrivacyPage({
   };
 
   const handleRestore = async () => {
+    if (!restoreConfirmed) return;
     setLocalBusy(true);
     setFeedback(null);
     try {
       const res = await privacyRestoreLocal(backupPath);
+      setRestoreOpen(false);
+      setRestoreConfirmed(false);
       setFeedback({ kind: "ok", text: res.message });
       await loadOverview();
       onDataChanged();
@@ -341,7 +352,10 @@ export function PrivacyPage({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleRestore()}
+              onClick={() => {
+                setRestoreConfirmed(false);
+                setRestoreOpen(true);
+              }}
               className="btn-secondary rounded-lg px-4 py-2 text-xs"
             >
               Restaurar backup local
@@ -420,6 +434,72 @@ export function PrivacyPage({
           </div>
         )}
       </section>
+
+      {/* Modal de confirmação explícita para restauração de backup local */}
+      {restoreOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar restauração de backup local"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+        >
+          <div className="mica-elevated w-full max-w-lg rounded-2xl p-6">
+            <h3 className="font-display text-lg font-semibold" style={{ color: "var(--text-1)" }}>
+              Confirmar restauração de backup local
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--text-2)" }}>
+              O arquivo abaixo será validado localmente antes de substituir os dados atuais:
+            </p>
+            <p
+              className="font-mono-tabular mt-2 break-all rounded-lg px-3 py-2 text-[11.5px]"
+              style={{
+                backgroundColor: "var(--bg-root)",
+                border: "1px solid var(--border-strong)",
+                color: "var(--text-1)",
+              }}
+            >
+              {backupPath}
+            </p>
+
+            <label
+              className="mt-4 flex cursor-pointer items-start gap-2.5 text-xs"
+              style={{ color: "var(--text-2)" }}
+            >
+              <input
+                type="checkbox"
+                checked={restoreConfirmed}
+                onChange={(e) => setRestoreConfirmed(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Confirmo que desejo substituir os dados locais atuais por este backup verificado.
+              </span>
+            </label>
+
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setRestoreOpen(false);
+                  setRestoreConfirmed(false);
+                }}
+                className="btn-secondary rounded-lg px-4 py-2 text-xs"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busy || !restoreConfirmed}
+                onClick={() => void handleRestore()}
+                className="btn-danger-outline rounded-lg px-4 py-2 text-xs font-semibold"
+              >
+                Confirmar restauração
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de confirmação de exclusão exibindo obrigatoriamente DELETION_LIMITATIONS_NOTICE */}
       {deleteOpen && (

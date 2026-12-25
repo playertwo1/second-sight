@@ -533,7 +533,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
     });
   };
   let opportunities: OpportunityDto[] = options.preloadFixture ? buildFixtureOpportunities() : [];
-  const trialRecords: TrialRecordDto[] = [];
+  let trialRecords: TrialRecordDto[] = [];
   const shortcuts: CatalogEntryDto[] = buildSeedShortcuts();
   let plans: AutomationPlanDto[] = [];
   const pendingExports = new Map<string, ExportPreviewDto>();
@@ -709,7 +709,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             sessions_count: intervals.length > 0 ? 1 : 0,
             intervals_count: intervals.length,
             aggregates_count: intervals.length > 0 ? 5 : 0,
-            opportunities_count: 0,
+            opportunities_count: opportunities.length,
             privacy_audit: [...privacyAudit],
             deletion_limitations_notice: MOCK_DELETION_NOTICE,
           };
@@ -739,10 +739,46 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             throw domainError("CANCELED", "Exclusão cancelada: confirmação explícita obrigatória.");
           }
           const scope = (args.scope as DeleteScopeDto) ?? { kind: "all_data" };
-          const deletedIntervals = intervals.length;
-          const deletedAggregates = intervals.length > 0 ? 5 : 0;
-          const deletedSessions = intervals.length > 0 ? 1 : 0;
-          intervals = [];
+          let deletedSessions: number;
+          let deletedIntervals: number;
+          let deletedAggregates: number;
+          let deletedOpportunities: number;
+
+          if (scope.kind === "session") {
+            const targetSessionId = scope.session_id;
+            const beforeIntervals = intervals.length;
+            const removedOppIds = new Set(
+              opportunities
+                .filter((o) => o.session_id === targetSessionId)
+                .map((o) => o.id),
+            );
+            intervals = intervals.filter((i) => i.session_id !== targetSessionId);
+            deletedIntervals = beforeIntervals - intervals.length;
+            deletedSessions = deletedIntervals > 0 || removedOppIds.size > 0 ? 1 : 0;
+            deletedAggregates = deletedIntervals > 0 ? 5 : 0;
+            const beforeOpps = opportunities.length;
+            opportunities = opportunities.filter((o) => o.session_id !== targetSessionId);
+            deletedOpportunities = beforeOpps - opportunities.length;
+            trialRecords = trialRecords.filter(
+              (r) => !r.opportunity_id || !removedOppIds.has(r.opportunity_id),
+            );
+            if (intervals.length === 0) {
+              trialRecords = [];
+              plans = [];
+            }
+            pendingExports.clear();
+          } else {
+            deletedIntervals = intervals.length;
+            deletedAggregates = intervals.length > 0 ? 5 : 0;
+            deletedSessions = intervals.length > 0 || opportunities.length > 0 ? 1 : 0;
+            deletedOpportunities = opportunities.length;
+            intervals = [];
+            opportunities = [];
+            trialRecords = [];
+            plans = [];
+            pendingExports.clear();
+          }
+
           pushAudit("privacy_delete");
           const result: DeleteResultDto = {
             report: {
@@ -750,7 +786,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
               deleted_sessions: deletedSessions,
               deleted_intervals: deletedIntervals,
               deleted_aggregates: deletedAggregates,
-              deleted_opportunities: 0,
+              deleted_opportunities: deletedOpportunities,
               wal_checkpointed: true,
               completed_at: new Date().toISOString(),
             },
@@ -1050,13 +1086,29 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
         case "export_preview": {
           const format = (args.format as ExportFormat) ?? "markdown";
           const includePlans = Boolean(args.includePlans);
-          if (intervals.length === 0 && plans.length === 0) {
-            throw domainError("INVALID_INPUT", "Não há sessões nem planos disponíveis para exportação.");
+          const rawDestination = typeof args.destination === "string" ? args.destination.trim() : "";
+          if (!rawDestination) {
+            throw domainError(
+              "INVALID_INPUT",
+              "Informe um destino local explícito para gerar a prévia de exportação.",
+            );
+          }
+          if (includePlans && plans.length === 0) {
+            throw domainError(
+              "INVALID_INPUT",
+              "Não há rascunhos de planos disponíveis para exportação.",
+            );
+          }
+          if (!includePlans && intervals.length === 0) {
+            throw domainError(
+              "INVALID_INPUT",
+              "Não há sessões disponíveis para exportação.",
+            );
           }
           const sum = summarize(intervals, snapshot.state, intervals.length > 0 ? "fixture_demo" : "empty");
           let payload: string;
           if (format === "markdown") {
-            payload = includePlans && plans.length > 0
+            payload = includePlans
               ? plans.map((p) => p.plan_markdown).join("\n\n---\n\n")
               : `# Exportação Second Sight\n\n- Sessões: ${intervals.length > 0 ? 1 : 0}\n- Ativo observado (ms): ${sum.active_ms}\n- Ocioso estimado (ms): ${sum.idle_ms}\n- Não observado (ms): ${sum.unobserved_ms}\n- Cobertura (%): ${sum.coverage_pct}\n`;
           } else if (format === "json") {
@@ -1064,24 +1116,27 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
               {
                 schema_version: 1,
                 format: "json",
+                destination: rawDestination,
                 record_count: includePlans ? plans.length : 1,
-                records:
-                  includePlans && plans.length > 0
-                    ? plans.map((p) => ({ kind: "plan", plan_id: p.id, title: p.title, risk: p.risk, status: p.status }))
-                    : [{ kind: "session", session_id: FIXTURE_SESSION_ID, active_ms: sum.active_ms, idle_ms: sum.idle_ms, unobserved_ms: sum.unobserved_ms, transitions: sum.transitions }],
+                records: includePlans
+                  ? plans.map((p) => ({ kind: "plan", plan_id: p.id, title: p.title, risk: p.risk, status: p.status }))
+                  : [{ kind: "session", session_id: FIXTURE_SESSION_ID, active_ms: sum.active_ms, idle_ms: sum.idle_ms, unobserved_ms: sum.unobserved_ms, transitions: sum.transitions }],
               },
               null,
               2,
             );
           } else {
-            payload = `kind,id,timestamp,summary,active_ms,idle_ms,unobserved_ms,transitions,status\nsession,${FIXTURE_SESSION_ID},${new Date().toISOString()},,${sum.active_ms},${sum.idle_ms},${sum.unobserved_ms},${sum.transitions},observed\n`;
+            payload = includePlans
+              ? `kind,id,timestamp,summary,active_ms,idle_ms,unobserved_ms,transitions,status\n${plans.map((p) => `plan,${p.id},${p.created_at},"${p.title.replaceAll('"', '""')}",0,0,0,0,${p.status}`).join("\n")}\n`
+              : `kind,id,timestamp,summary,active_ms,idle_ms,unobserved_ms,transitions,status\nsession,${FIXTURE_SESSION_ID},${new Date().toISOString()},,${sum.active_ms},${sum.idle_ms},${sum.unobserved_ms},${sum.transitions},observed\n`;
           }
           const preview: ExportPreviewDto = {
             preview_id: generateUuidV4(),
             format,
+            destination: rawDestination,
             payload_minimal: payload,
             payload_hash_sha256: deterministicHexHash(payload),
-            record_count: includePlans && plans.length > 0 ? plans.length : 1,
+            record_count: includePlans ? plans.length : 1,
           };
           pendingExports.set(preview.preview_id, preview);
           return { ...preview } as T;
@@ -1097,6 +1152,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
           const receipt: ExportReceiptDto = {
             export_id: generateUuidV4(),
             format: preview.format,
+            destination: preview.destination,
             payload_hash_sha256: preview.payload_hash_sha256,
             exported_at: new Date().toISOString(),
             status: "exported",

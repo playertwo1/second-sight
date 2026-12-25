@@ -23,6 +23,7 @@ import {
   sessionResetSafeOff,
   sessionResume,
   sessionStop,
+  settingsGet,
   shortcutsMarkLearned,
   shortcutsSearch,
   trayGetStatus,
@@ -43,6 +44,7 @@ import type {
   OpportunityDto,
   ScreenId,
   SessionSnapshot,
+  SettingsDto,
   TrayStatusDto,
   TrialRecordDto,
   TrialSummaryDto,
@@ -129,6 +131,8 @@ export default function App() {
   const [kpis, setKpis] = useState<WeeklyReportKpisDto>(INITIAL_KPIS);
   const [activeExportPreview, setActiveExportPreview] = useState<ExportPreviewDto | null>(null);
   const [activeExportReceipt, setActiveExportReceipt] = useState<ExportReceiptDto | null>(null);
+  const [reportsIncludePlans, setReportsIncludePlans] = useState(false);
+  const [settings, setSettings] = useState<SettingsDto | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -163,6 +167,23 @@ export default function App() {
     setPaletteOpen(false);
   }, []);
 
+  const handleNavigate = useCallback((screen: ScreenId) => {
+    setReportsIncludePlans(false);
+    setActiveScreen(screen);
+  }, []);
+
+  const handleOpenPlansExport = useCallback(() => {
+    setReportsIncludePlans(true);
+    setActiveExportPreview(null);
+    setActiveExportReceipt(null);
+    setActiveScreen("reports");
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.reducedMotion = settings?.reduced_motion ? "true" : "false";
+    document.documentElement.dataset.highContrast = settings?.high_contrast ? "true" : "false";
+  }, [settings?.reduced_motion, settings?.high_contrast]);
+
   const refreshAll = useCallback(async () => {
     try {
       const [nextSnap, nextTray, nextApps, nextSummary, nextIntervals] = await Promise.all([
@@ -194,8 +215,9 @@ export default function App() {
       opportunitiesList(),
       shortcutsSearch(),
       plansList(),
+      settingsGet(),
     ])
-      .then(([nextSnap, nextTray, nextApps, nextSummary, nextIntervals, nextOpps, nextShortcuts, nextPlans]) => {
+      .then(([nextSnap, nextTray, nextApps, nextSummary, nextIntervals, nextOpps, nextShortcuts, nextPlans, nextSettings]) => {
         if (!active) return;
         setSnapshot(nextSnap);
         setTrayStatus(nextTray);
@@ -205,6 +227,7 @@ export default function App() {
         setOpportunities(nextOpps);
         setShortcuts(nextShortcuts);
         setPlans(nextPlans);
+        setSettings(nextSettings);
         setSelectedOpportunityId((prev) => prev ?? nextOpps[0]?.id ?? null);
         clearBackendFailure();
         return reportsGetWeeklyKpis(nextOpps.map((o) => o.id));
@@ -429,13 +452,34 @@ export default function App() {
     [dismissError, reportActionError],
   );
 
+  const handleDataChanged = useCallback(async () => {
+    setActiveExportPreview(null);
+    setActiveExportReceipt(null);
+    setTrials([]);
+    setTrialSummary(null);
+    setSelectedOpportunityId(null);
+    await refreshAll();
+    try {
+      const [nextOpps, nextPlans] = await Promise.all([
+        opportunitiesList(),
+        plansList(),
+      ]);
+      setOpportunities(nextOpps);
+      setPlans(nextPlans);
+      const nextKpis = await reportsGetWeeklyKpis(nextOpps.map((o) => o.id));
+      setKpis(nextKpis);
+    } catch (err) {
+      reportActionError(err);
+    }
+  }, [refreshAll, reportActionError]);
+
   const handleGenerateExportPreview = useCallback(
-    async (format: ExportFormat, includePlans: boolean) => {
+    async (format: ExportFormat, destination: string, includePlans: boolean) => {
       setBusyAction(true);
       dismissError();
       setActiveExportReceipt(null);
       try {
-        const nextPreview = await exportPreview({ format, includePlans });
+        const nextPreview = await exportPreview({ format, destination, includePlans });
         setActiveExportPreview(nextPreview);
       } catch (err) {
         reportActionError(err);
@@ -608,7 +652,7 @@ export default function App() {
         globalError={globalError}
         isPreviewFallback={!isTauriRuntime()}
         busyAction={busyAction}
-        onNavigate={setActiveScreen}
+        onNavigate={handleNavigate}
         onOpenPalette={() => setPaletteOpen(true)}
         onDismissError={dismissError}
         onPause={() => void handlePause()}
@@ -620,7 +664,7 @@ export default function App() {
           <OnboardingPage
             sessionState={snapshot.state}
             backendUnavailable={backendUnavailable}
-            onNavigate={setActiveScreen}
+            onNavigate={handleNavigate}
           />
         )}
         {activeScreen === "dashboard" && (
@@ -631,7 +675,7 @@ export default function App() {
             summary={summary}
             intervals={intervals}
             busyAction={busyAction}
-            onNavigate={setActiveScreen}
+            onNavigate={handleNavigate}
             onLoadDemo={() => void handleLoadDemo()}
             onPause={() => void handlePause()}
             onResume={() => void handleResume()}
@@ -671,7 +715,7 @@ export default function App() {
               setActiveScreen("review");
             }}
             onLoadDemo={() => void handleLoadDemo()}
-            onNavigate={setActiveScreen}
+            onNavigate={handleNavigate}
           />
         )}
         {activeScreen === "review" && (
@@ -687,7 +731,7 @@ export default function App() {
             onReview={handleReviewOpportunity}
             onRecordTrial={handleRecordTrial}
             onLoadTrials={handleLoadTrials}
-            onNavigate={setActiveScreen}
+            onNavigate={handleNavigate}
           />
         )}
         {activeScreen === "shortcuts" && (
@@ -704,14 +748,16 @@ export default function App() {
             busyAction={busyAction}
             onDraftPlan={handleDraftPlan}
             onDiscardPlan={handleDiscardPlan}
-            onNavigate={setActiveScreen}
+            onExportPlans={handleOpenPlansExport}
           />
         )}
         {activeScreen === "reports" && (
           <ReportsPage
+            key={reportsIncludePlans ? "plans" : "sessions"}
             kpis={kpis}
             exportPreview={activeExportPreview}
             exportReceipt={activeExportReceipt}
+            defaultIncludePlans={reportsIncludePlans}
             busyAction={busyAction}
             onGeneratePreview={handleGenerateExportPreview}
             onConfirmExport={handleConfirmExport}
@@ -723,17 +769,22 @@ export default function App() {
             snapshot={snapshot}
             busyAction={busyAction}
             onRevokeSession={() => void handleStop()}
-            onDataChanged={() => void refreshAll()}
+            onDataChanged={() => void handleDataChanged()}
           />
         )}
-        {activeScreen === "settings" && <SettingsPage />}
+        {activeScreen === "settings" && (
+          <SettingsPage
+            initialSettings={settings}
+            onSettingsChanged={setSettings}
+          />
+        )}
       </AppShell>
 
       <CommandPalette
         open={paletteOpen}
         sessionState={snapshot.state}
         onClose={closePalette}
-        onNavigate={setActiveScreen}
+        onNavigate={handleNavigate}
         onLoadDemo={() => void handleLoadDemo()}
         onPause={() => void handlePause()}
         onResume={() => void handleResume()}
