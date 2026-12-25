@@ -506,3 +506,271 @@ fn static_scanner_forbids_process_network_and_input_injection() {
     }
     assert!(scanned >= 4, "esperado ao menos 4 arquivos .rs em src/");
 }
+
+#[test]
+fn blq2_dedup_reproduction_a_and_b_return_single_r01_per_pair_per_session() {
+    let a = app_id("code");
+    let b = app_id("explorer");
+    let engine = DeterministicPatternEngine::new();
+
+    // Reprodução A: `code` de 0..570s, depois 40 alternâncias de 20s (cruzando múltiplos buckets de 10 min).
+    let sid_a = Uuid::new_v4();
+    let mut ivs_a = vec![active_iv(sid_a, a, 0, 570_000)];
+    let mut t = 570_000u64;
+    for step in 0..40u64 {
+        let app = if step % 2 == 0 { b } else { a };
+        ivs_a.push(active_iv(sid_a, app, t, t + 20_000));
+        t += 20_000;
+    }
+
+    let r01_a = evaluate_r01(sid_a, &ivs_a, R01Config::default());
+    assert_eq!(
+        r01_a.len(),
+        1,
+        "Reprodução A: evaluate_r01 deve retornar no máximo 1 match para o mesmo par"
+    );
+
+    let opps_a = engine.evaluate(sid_a, 1, &ivs_a).expect("evaluate A");
+    let r01_opps_a: Vec<_> = opps_a
+        .iter()
+        .filter(|o| o.rule_key == R01_RULE_KEY)
+        .collect();
+    assert_eq!(
+        r01_opps_a.len(),
+        1,
+        "Reprodução A: motor deve gerar no máximo 1 oportunidade R01 para o mesmo par na sessão"
+    );
+
+    // Reprodução B: 60 min alternando `code <-> explorer` a cada 60s.
+    let sid_b = Uuid::new_v4();
+    let mut ivs_b = Vec::with_capacity(60);
+    for minute in 0..60u64 {
+        let app = if minute % 2 == 0 { a } else { b };
+        let start = minute * 60_000;
+        ivs_b.push(active_iv(sid_b, app, start, start + 60_000));
+    }
+
+    let r01_b = evaluate_r01(sid_b, &ivs_b, R01Config::default());
+    assert_eq!(
+        r01_b.len(),
+        1,
+        "Reprodução B: evaluate_r01 deve retornar apenas 1 match para o mesmo par em 60 min"
+    );
+
+    let opps_b = engine.evaluate(sid_b, 1, &ivs_b).expect("evaluate B");
+    let r01_opps_b: Vec<_> = opps_b
+        .iter()
+        .filter(|o| o.rule_key == R01_RULE_KEY)
+        .collect();
+    assert_eq!(
+        r01_opps_b.len(),
+        1,
+        "Reprodução B: motor deve gerar apenas 1 oportunidade R01 (nunca 3 idênticas)"
+    );
+    assert_ac11_fields(r01_opps_b[0]);
+}
+
+#[test]
+fn blq2_dedup_tie_breaks_by_lowest_window_start_and_dedups_r02() {
+    let sid = Uuid::new_v4();
+    let a = app_id("code");
+    let b = app_id("explorer");
+
+    // Duas corridas idênticas separadas por Idle de 20 min -> mesma count e coverage,
+    // deve vencer deterministicamente a janela mais antiga (menor window_start_ms).
+    let ivs = vec![
+        active_iv(sid, a, 0, 60_000),
+        active_iv(sid, b, 60_000, 120_000),
+        active_iv(sid, a, 120_000, 180_000),
+        active_iv(sid, b, 180_000, 240_000),
+        active_iv(sid, a, 240_000, 300_000),
+        idle_iv(sid, 300_000, 1_500_000),
+        active_iv(sid, a, 1_500_000, 1_560_000),
+        active_iv(sid, b, 1_560_000, 1_620_000),
+        active_iv(sid, a, 1_620_000, 1_680_000),
+        active_iv(sid, b, 1_680_000, 1_740_000),
+        active_iv(sid, a, 1_740_000, 1_800_000),
+    ];
+
+    let matches = evaluate_r01(sid, &ivs, R01Config::default());
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].window_start_ms, 60_000);
+
+    // R02 também não deve duplicar o mesmo app em buckets diferentes na mesma sessão.
+    let sid_r02 = Uuid::new_v4();
+    let mut ivs_r02 = Vec::new();
+    let mut t = 0u64;
+    for _ in 0..3 {
+        ivs_r02.push(active_iv(sid_r02, a, t, t + 100_000));
+        t += 100_000;
+        ivs_r02.push(active_iv(sid_r02, b, t, t + 15_000));
+        t += 15_000;
+    }
+    ivs_r02.push(active_iv(sid_r02, a, t, t + 60_000));
+    t += 60_000;
+    ivs_r02.push(idle_iv(sid_r02, t, t + 900_000));
+    t += 900_000;
+    for _ in 0..3 {
+        ivs_r02.push(active_iv(sid_r02, a, t, t + 100_000));
+        t += 100_000;
+        ivs_r02.push(active_iv(sid_r02, b, t, t + 15_000));
+        t += 15_000;
+    }
+    ivs_r02.push(active_iv(sid_r02, a, t, t + 60_000));
+
+    let r02_matches = evaluate_r02(sid_r02, &ivs_r02, R02Config::default());
+    assert_eq!(r02_matches.len(), 1);
+    let opps_r02 = DeterministicPatternEngine::new()
+        .evaluate(sid_r02, 1, &ivs_r02)
+        .expect("evaluate r02");
+    assert_eq!(
+        opps_r02
+            .iter()
+            .filter(|o| o.rule_key == R02_RULE_KEY)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn blq3_dismiss_enforces_exponential_cooldown_across_ten_sessions() {
+    use second_sight_analysis::engine::cooldown_skip_sessions;
+
+    assert_eq!(cooldown_skip_sessions(0), 0);
+    assert_eq!(cooldown_skip_sessions(1), 2);
+    assert_eq!(cooldown_skip_sessions(2), 4);
+    assert_eq!(cooldown_skip_sessions(3), 8);
+    assert_eq!(cooldown_skip_sessions(10), 8);
+
+    let a = app_id("code");
+    let b = app_id("explorer");
+    let mut engine = DeterministicPatternEngine::new();
+    let review_mgr = ReviewManager::new();
+
+    let make_session_ivs = |sid: Uuid| {
+        vec![
+            active_iv(sid, a, 0, 60_000),
+            active_iv(sid, b, 60_000, 120_000),
+            active_iv(sid, a, 120_000, 180_000),
+            active_iv(sid, b, 180_000, 240_000),
+            active_iv(sid, a, 240_000, 320_000),
+        ]
+    };
+
+    let mut emitted_sessions = Vec::new();
+    let mut r01_cooldown_key: Option<String> = None;
+
+    for idx in 0..10usize {
+        let sid = Uuid::new_v4();
+        let ivs = make_session_ivs(sid);
+        let emitted = engine.evaluate_with_keys(sid, 1, &ivs).expect("evaluate");
+
+        if let Some((key, opp)) = emitted.iter().find(|(k, _)| k.rule_key == R01_RULE_KEY) {
+            emitted_sessions.push(idx);
+            let ck = key.cooldown_key();
+            r01_cooldown_key = Some(ck.clone());
+
+            review_mgr
+                .register(key.clone(), opp.clone())
+                .expect("register");
+            review_mgr
+                .review(opp.id, FeedbackVerdict::Dismiss, None)
+                .expect("dismiss");
+            review_mgr
+                .apply_to_engine(&mut engine)
+                .expect("apply_to_engine");
+
+            // Reavaliar a mesma sessão descartada não deve emitir nem consumir cooldown.
+            let rem_before = engine.cooldown_remaining(&ck);
+            let same_session_again = engine.evaluate_with_keys(sid, 1, &ivs).expect("reeval");
+            assert!(same_session_again
+                .iter()
+                .all(|(k, _)| k.rule_key != R01_RULE_KEY));
+            assert_eq!(engine.cooldown_remaining(&ck), rem_before);
+        } else if let Some(ck) = &r01_cooldown_key {
+            // Reavaliar a mesma sessão em cooldown NÃO pode consumir cooldown duas vezes.
+            let rem_after_first = engine.cooldown_remaining(ck);
+            let again = engine
+                .evaluate_with_keys(sid, 1, &ivs)
+                .expect("reeval skip");
+            assert!(again.iter().all(|(k, _)| k.rule_key != R01_RULE_KEY));
+            assert_eq!(engine.cooldown_remaining(ck), rem_after_first);
+
+            // Reaplicar apply_to_engine sem novo descarte NÃO pode reiniciar o cooldown.
+            review_mgr
+                .apply_to_engine(&mut engine)
+                .expect("re-apply idempotent");
+            assert_eq!(engine.cooldown_remaining(ck), rem_after_first);
+        }
+    }
+
+    // Cronograma esperado em 10 sessões (índice 0..9):
+    // - Sessão 0: emitida -> dismiss #1 -> pula 2 (sessões 1, 2)
+    // - Sessão 3: emitida -> dismiss #2 -> pula 4 (sessões 4, 5, 6, 7)
+    // - Sessão 8: emitida -> dismiss #3 -> pula 8 (sessão 9)
+    assert_eq!(emitted_sessions, vec![0, 3, 8]);
+    assert!(emitted_sessions.len() <= 3);
+    let ck = r01_cooldown_key.expect("cooldown key recorded");
+    assert_eq!(engine.cooldown_remaining(&ck), 7);
+}
+
+#[test]
+fn blq3_not_applicable_also_triggers_cooldown_and_duplicate_review_does_not_double_bump() {
+    let a = app_id("code");
+    let b = app_id("explorer");
+    let mut engine = DeterministicPatternEngine::new();
+    let review_mgr = ReviewManager::new();
+
+    let s1 = Uuid::new_v4();
+    let ivs1 = vec![
+        active_iv(s1, a, 0, 60_000),
+        active_iv(s1, b, 60_000, 120_000),
+        active_iv(s1, a, 120_000, 180_000),
+        active_iv(s1, b, 180_000, 240_000),
+        active_iv(s1, a, 240_000, 320_000),
+    ];
+    let emitted1 = engine.evaluate_with_keys(s1, 1, &ivs1).expect("eval s1");
+    let (k1, o1) = emitted1
+        .iter()
+        .find(|(k, _)| k.rule_key == R01_RULE_KEY)
+        .expect("r01 in s1");
+    let ck = k1.cooldown_key();
+
+    review_mgr.register(k1.clone(), o1.clone()).expect("reg");
+    review_mgr
+        .review(o1.id, FeedbackVerdict::NotApplicable, None)
+        .expect("not applicable");
+    // Revisão repetida na mesma sessão não deve inflar o backoff de 2 para 4.
+    review_mgr
+        .review(o1.id, FeedbackVerdict::Dismiss, None)
+        .expect("duplicate dismiss same session");
+    assert_eq!(review_mgr.cooldown_penalty(&ck).expect("penalty"), 1);
+
+    review_mgr.apply_to_engine(&mut engine).expect("apply");
+    assert_eq!(engine.cooldown_remaining(&ck), 2);
+
+    // Próximas 2 sessões distintas devem ser puladas; a 3ª volta a emitir.
+    for _ in 0..2 {
+        let sx = Uuid::new_v4();
+        let ivsx = vec![
+            active_iv(sx, a, 0, 60_000),
+            active_iv(sx, b, 60_000, 120_000),
+            active_iv(sx, a, 120_000, 180_000),
+            active_iv(sx, b, 180_000, 240_000),
+            active_iv(sx, a, 240_000, 320_000),
+        ];
+        let res = engine.evaluate_with_keys(sx, 1, &ivsx).expect("eval skip");
+        assert!(res.iter().all(|(k, _)| k.rule_key != R01_RULE_KEY));
+    }
+
+    let s4 = Uuid::new_v4();
+    let ivs4 = vec![
+        active_iv(s4, a, 0, 60_000),
+        active_iv(s4, b, 60_000, 120_000),
+        active_iv(s4, a, 120_000, 180_000),
+        active_iv(s4, b, 180_000, 240_000),
+        active_iv(s4, a, 240_000, 320_000),
+    ];
+    let res4 = engine.evaluate_with_keys(s4, 1, &ivs4).expect("eval s4");
+    assert!(res4.iter().any(|(k, _)| k.rule_key == R01_RULE_KEY));
+}
