@@ -26,16 +26,16 @@ pub fn run() {
             let handle = app.handle().clone();
             let state = app.state::<AppState>();
 
-            let handle_for_listener = handle.clone();
-            state.start_session_listener(move |_snapshot| {
-                tray::refresh_tray(&handle_for_listener);
-            });
-
             if tray::build_tray(&handle).is_err() {
                 let _ = state.mark_indicator_failed();
             } else {
                 state.mark_indicator_healthy();
             }
+
+            let handle_for_listener = handle.clone();
+            state.start_session_listener(move |_snapshot| {
+                let _ = tray::refresh_tray(&handle_for_listener);
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

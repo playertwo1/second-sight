@@ -41,7 +41,7 @@ pub fn session_request(
     let preview = state
         .consent
         .request_session(req_id, mode, app_keys, duration)?;
-    tray::refresh_tray(&app);
+    let _ = tray::refresh_tray(&app);
     Ok(preview)
 }
 
@@ -55,9 +55,13 @@ pub fn session_confirm(
 ) -> Result<SessionSnapshot, DomainError> {
     let req_id = parse_uuid(&request_id, "request_id")?;
     let prev_id = parse_uuid(&preview_id, "preview_id")?;
-    let snapshot = state.consent.confirm(req_id, prev_id)?;
-    tray::refresh_tray(&app);
-    Ok(snapshot)
+    let _ = state.consent.confirm(req_id, prev_id)?;
+    if !tray::refresh_tray(&app) {
+        return Err(DomainError::policy_unavailable(
+            "falha ao atualizar indicador persistente na bandeja; sessão encerrada em SAFE_OFF",
+        ));
+    }
+    Ok(state.consent.snapshot())
 }
 
 /// Pausa uma sessão ativa (`ACTIVE_METADATA` -> `PAUSED`).
@@ -70,9 +74,9 @@ pub fn session_pause(
 ) -> Result<SessionSnapshot, DomainError> {
     let req_id = parse_uuid(&request_id, "request_id")?;
     let sess_id = parse_uuid(&session_id, "session_id")?;
-    let snapshot = state.consent.pause(req_id, sess_id)?;
-    tray::refresh_tray(&app);
-    Ok(snapshot)
+    let _ = state.consent.pause(req_id, sess_id)?;
+    let _ = tray::refresh_tray(&app);
+    Ok(state.consent.snapshot())
 }
 
 /// Retoma manualmente uma sessão pausada se política, prazo e SO permitirem.
@@ -85,9 +89,13 @@ pub fn session_resume(
 ) -> Result<SessionSnapshot, DomainError> {
     let req_id = parse_uuid(&request_id, "request_id")?;
     let sess_id = parse_uuid(&session_id, "session_id")?;
-    let snapshot = state.consent.resume(req_id, sess_id)?;
-    tray::refresh_tray(&app);
-    Ok(snapshot)
+    let _ = state.consent.resume(req_id, sess_id)?;
+    if !tray::refresh_tray(&app) {
+        return Err(DomainError::policy_unavailable(
+            "falha ao atualizar indicador persistente na bandeja; sessão encerrada em SAFE_OFF",
+        ));
+    }
+    Ok(state.consent.snapshot())
 }
 
 /// Encerra explicitamente a sessão (`OFF`).
@@ -101,12 +109,11 @@ pub fn session_stop(
 ) -> Result<SessionSnapshot, DomainError> {
     let req_id = parse_uuid(&request_id, "request_id")?;
     let sess_id = parse_uuid(&session_id, "session_id")?;
-    let snapshot =
-        state
-            .consent
-            .stop(req_id, sess_id, reason.unwrap_or(StopReason::UserStopped))?;
-    tray::refresh_tray(&app);
-    Ok(snapshot)
+    let _ = state
+        .consent
+        .stop(req_id, sess_id, reason.unwrap_or(StopReason::UserStopped))?;
+    let _ = tray::refresh_tray(&app);
+    Ok(state.consent.snapshot())
 }
 
 /// Sai de `SAFE_OFF` exclusivamente para `OFF` quando política e indicador estiverem saudáveis.
@@ -115,9 +122,9 @@ pub fn session_reset_safe_off(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SessionSnapshot, DomainError> {
-    let snapshot = state.consent.reset_safe_off_to_off()?;
-    tray::refresh_tray(&app);
-    Ok(snapshot)
+    let _ = state.consent.reset_safe_off_to_off()?;
+    let _ = tray::refresh_tray(&app);
+    Ok(state.consent.snapshot())
 }
 
 /// Lista somente os identificadores do catálogo positivo padrão (apps bloqueados são recusados no core).

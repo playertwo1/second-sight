@@ -7,8 +7,7 @@
 //! - Apps bloqueados (ou sem janela acessível) geram lacuna anônima (`Unobserved` / `Gap`, `app_id: None`).
 //! - Falha de API do sensor aciona `force_safe_off(StopReason::SensorError)` sem elevar privilégios (`AC20`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -191,7 +190,7 @@ impl<C: MonotonicClock> ActivitySource for WindowsActivitySource<C> {
 
 /// Loop de amostragem cooperativo em thread dedicada com corte imediato (`AC04`).
 pub struct ActivitySampler {
-    running: Arc<AtomicBool>,
+    stop_signal: Arc<(Mutex<bool>, Condvar)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -208,18 +207,25 @@ impl ActivitySampler {
         C: MonotonicClock + 'static,
         F: Fn(MinimumActivityEvent) + Send + 'static,
     {
-        let running = Arc::new(AtomicBool::new(true));
-        let running_worker = Arc::clone(&running);
+        let stop_signal = Arc::new((Mutex::new(false), Condvar::new()));
+        let signal_worker = Arc::clone(&stop_signal);
 
         let handle = thread::Builder::new()
             .name("second-sight-activity-sampler".to_owned())
             .spawn(move || {
-                while running_worker.load(Ordering::Acquire) {
+                let (lock, cvar) = &*signal_worker;
+                loop {
+                    let should_stop = lock.lock().map(|g| *g).unwrap_or(true);
+                    if should_stop {
+                        break;
+                    }
+
                     let snapshot = consent.snapshot();
                     if snapshot.state == SessionState::ActiveMetadata {
                         if let Ok(Some(event)) = source.read(&snapshot) {
+                            let still_running = lock.lock().map(|g| !*g).unwrap_or(false);
                             // Reconfirma estado e cancelamento antes de despachar o evento (AC04).
-                            if running_worker.load(Ordering::Acquire)
+                            if still_running
                                 && consent.snapshot().state == SessionState::ActiveMetadata
                             {
                                 on_event(event);
@@ -227,12 +233,16 @@ impl ActivitySampler {
                         }
                     }
 
-                    if !running_worker.load(Ordering::Acquire) {
+                    let Ok(guard) = lock.lock() else {
+                        break;
+                    };
+                    if *guard {
                         break;
                     }
                     if !interval.is_zero() {
-                        thread::sleep(interval);
+                        let _ = cvar.wait_timeout(guard, interval);
                     } else {
+                        drop(guard);
                         thread::yield_now();
                     }
                 }
@@ -240,14 +250,18 @@ impl ActivitySampler {
             .map_err(|_| PlatformError::Api("activity_sampler::spawn"))?;
 
         Ok(Self {
-            running,
+            stop_signal,
             thread: Some(handle),
         })
     }
 
-    /// Sinaliza parada imediata e aguarda o encerramento da thread de amostragem.
+    /// Sinaliza parada imediata (acordando a thread via `Condvar`) e aguarda encerramento.
     pub fn stop(&mut self) {
-        self.running.store(false, Ordering::Release);
+        let (lock, cvar) = &*self.stop_signal;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = true;
+        }
+        cvar.notify_all();
         if let Some(handle) = self.thread.take() {
             if handle.thread().id() != thread::current().id() {
                 let _ = handle.join();

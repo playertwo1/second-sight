@@ -67,19 +67,22 @@ pub fn build_tray(app: &AppHandle) -> Result<(), tauri::Error> {
 
 /// Atualiza o tooltip da bandeja para refletir o estado real do `ConsentManager`.
 ///
-/// Se o tray não estiver acessível ou a atualização falhar, força `SAFE_OFF` (`AC06`).
-pub fn refresh_tray(app: &AppHandle) {
+/// Retorna `true` se o indicador foi atualizado com sucesso; em caso de falha ou
+/// bandeja ausente, força `SAFE_OFF` (`AC06`) e retorna `false`.
+pub fn refresh_tray(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
     let status = state.compute_tray_status();
 
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         let _ = state.mark_indicator_failed();
-        return;
+        return false;
     };
 
     if tray.set_tooltip(Some(&status.label)).is_err() {
         let _ = state.mark_indicator_failed();
+        return false;
     }
+    true
 }
 
 /// Foca a janela `main` existente ou a recria após ter sido destruída para a bandeja.
@@ -108,7 +111,7 @@ fn pause_from_tray(app: &AppHandle) {
             let _ = state.consent.pause(Uuid::new_v4(), session_id);
         }
     }
-    refresh_tray(app);
+    let _ = refresh_tray(app);
 }
 
 fn stop_from_tray(app: &AppHandle) {
@@ -129,5 +132,5 @@ fn stop_from_tray(app: &AppHandle) {
         }
         _ => {}
     }
-    refresh_tray(app);
+    let _ = refresh_tray(app);
 }
