@@ -1475,8 +1475,13 @@ fn apply_user_only_acl_sets_protected_dacl_for_sy_and_current_user_only() {
         "faltou ACE SY: {sddl}"
     );
     let user_suffix = format!(";;;{user_sid}");
+    // No Windows, o SID do Administrador local built-in (RID -500, ex. runneradmin no GitHub Actions)
+    // é canonicalizado para o alias SDDL "LA" por ConvertSecurityDescriptorToStringSecurityDescriptorW.
+    let is_builtin_local_admin = user_sid.ends_with("-500");
     assert!(
-        aces.iter().any(|ace| ace.ends_with(&user_suffix)),
+        aces.iter().any(|ace| {
+            ace.ends_with(&user_suffix) || (is_builtin_local_admin && *ace == "A;OICI;FA;;;LA")
+        }),
         "faltou ACE do usuário corrente ({user_sid}): {sddl}"
     );
 }
