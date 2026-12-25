@@ -2616,7 +2616,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 name = "second-sight"
 version = "0.1.0"
 dependencies = [
+ "second-sight-analysis",
  "second-sight-core",
+ "second-sight-export",
  "second-sight-platform",
  "second-sight-storage",
  "second-sight-visual-spike",
