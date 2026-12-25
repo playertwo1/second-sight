@@ -12,16 +12,15 @@
 //! - Exportação local sempre em 2 passos (`preview` com `SHA-256` -> `confirm`, `AC16`).
 //! - Zero score de produtividade em relatórios semanais.
 
-use std::collections::BTreeMap;
+use std::collections::VecDeque;
 
 use second_sight_analysis::{
     CatalogEntry, DeterministicPatternEngine, InMemoryShortcutCatalog, InMemoryTrialService,
     ReviewManager, MAX_SESSION_SUGGESTIONS,
 };
 use second_sight_core::{
-    ActivityInterval, ActivityState, AutomationPlan, DomainError, ExportFormat, ExportPreview,
-    ExportReceipt, ExportSelection, ExportService as CoreExportService, FeedbackVerdict,
-    ObservationQuality, OpaqueAppId, Opportunity, OpportunityConfidence, OpportunityStatus,
+    AutomationPlan, DomainError, ExportFormat, ExportSelection, ExportService as CoreExportService,
+    FeedbackVerdict, OpaqueAppId, Opportunity, OpportunityConfidence, OpportunityStatus,
     PlanService as CorePlanService, SuggestionService, TrialRecord,
     TrialService as CoreTrialService, TrialSummary,
 };
@@ -36,6 +35,89 @@ use uuid::Uuid;
 use crate::app_state::AppState;
 
 const FIXTURE_SESSION_ID: &str = "00000000-0000-4000-8000-0000000000d0";
+const MAX_PENDING_EXPORTS: usize = 16;
+
+/// DTO de preview de exportação contendo o destino local explícito (`AC16`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportPreviewDto {
+    pub preview_id: String,
+    pub format: ExportFormat,
+    pub payload_minimal: String,
+    pub payload_hash_sha256: String,
+    pub record_count: u64,
+    pub destination: String,
+}
+
+/// DTO de recibo de exportação contendo o destino local efetivo (`AC16`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportReceiptDto {
+    pub export_id: String,
+    pub format: ExportFormat,
+    pub payload_hash_sha256: String,
+    pub exported_at: String,
+    pub status: String,
+    pub destination: String,
+}
+
+/// Entrada na fila FIFO de previews de exportação pendentes (`Obs 3`).
+pub(crate) struct PendingExportEntry {
+    pub(crate) preview_id: Uuid,
+    pub(crate) destination: String,
+    pub(crate) service: LocalExportService,
+}
+
+/// Fila FIFO de previews pendentes que descarta sempre o item mais antigo.
+#[derive(Default)]
+pub(crate) struct PendingExportQueue {
+    entries: VecDeque<PendingExportEntry>,
+}
+
+impl PendingExportQueue {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        preview_id: Uuid,
+        destination: String,
+        service: LocalExportService,
+    ) {
+        self.entries.push_back(PendingExportEntry {
+            preview_id,
+            destination,
+            service,
+        });
+        while self.entries.len() > MAX_PENDING_EXPORTS {
+            let _ = self.entries.pop_front();
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn get(&self, preview_id: &Uuid) -> Option<&PendingExportEntry> {
+        self.entries.iter().find(|e| e.preview_id == *preview_id)
+    }
+
+    pub(crate) fn remove(&mut self, preview_id: &Uuid) -> Option<PendingExportEntry> {
+        let pos = self
+            .entries
+            .iter()
+            .position(|e| e.preview_id == *preview_id)?;
+        self.entries.remove(pos)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 
 /// DTO redigido de uma oportunidade para as Telas `05` e `06` (`AC11`, `AC12`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,122 +218,6 @@ fn opportunity_to_dto(opp: Opportunity, review_manager: &ReviewManager) -> Oppor
     }
 }
 
-/// Gera intervalos sintéticos determinísticos exclusivamente quando a sessão
-/// de demonstração (`FIXTURE_SESSION_ID`) é consultada, permitindo provar
-/// `R01@1` (alternância `code <-> obsidian`) e `R02@1` (retornos curtos `< 30 s`
-/// ao `code`) através do `DeterministicPatternEngine` real.
-fn build_fixture_pattern_intervals(session_id: Uuid) -> Vec<ActivityInterval> {
-    let code = OpaqueAppId::from_normalized_key("code");
-    let obsidian = OpaqueAppId::from_normalized_key("obsidian");
-    let explorer = OpaqueAppId::from_normalized_key("explorer");
-
-    let mut out = Vec::new();
-    let mut cursor = 0u64;
-    let mut idx = 0u128;
-
-    let mut push = |app_id: Option<OpaqueAppId>,
-                    dur_ms: u64,
-                    state: ActivityState,
-                    quality: ObservationQuality| {
-        let id = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_2000u128 + idx);
-        idx += 1;
-        out.push(ActivityInterval {
-            id,
-            session_id,
-            app_id,
-            start_ms: cursor,
-            end_ms: cursor + dur_ms,
-            state,
-            quality,
-        });
-        cursor += dur_ms;
-    };
-
-    // Base observada >= 5 min (`300_000 ms`) + alternância R01 (`code <-> obsidian`, >= 4 transições em 10 min).
-    push(
-        Some(code),
-        90_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(obsidian),
-        45_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(code),
-        60_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(obsidian),
-        45_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(code),
-        60_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(obsidian),
-        40_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-
-    // Retornos curtos R02 (`code -> explorer (< 30 s) -> code`, 3 retornos).
-    push(
-        Some(code),
-        40_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(explorer),
-        15_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(code),
-        35_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(explorer),
-        18_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(code),
-        35_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(explorer),
-        12_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-    push(
-        Some(code),
-        45_000,
-        ActivityState::Active,
-        ObservationQuality::Observed,
-    );
-
-    out
-}
-
 pub(crate) fn compute_opportunities_list(
     storage: &Storage,
     pattern_engine: &mut DeterministicPatternEngine,
@@ -260,25 +226,15 @@ pub(crate) fn compute_opportunities_list(
 ) -> Result<Vec<OpportunityDto>, DomainError> {
     let target_session = match requested_session_id {
         Some(id) => storage.get_session(id)?,
-        None => storage.list_sessions()?.into_iter().last(),
+        None => storage.list_sessions()?.into_iter().next(),
     };
 
     let Some(session) = target_session else {
         return Ok(Vec::new());
     };
 
-    let fixture_uuid = Uuid::parse_str(FIXTURE_SESSION_ID).expect("UUID fixture válido");
-    let intervals = if session.id == fixture_uuid {
-        let real_intervals = storage.list_intervals(session.id)?;
-        let eval_real = pattern_engine.evaluate_with_keys(session.id, 1, &real_intervals)?;
-        if eval_real.is_empty() {
-            build_fixture_pattern_intervals(session.id)
-        } else {
-            real_intervals
-        }
-    } else {
-        storage.list_intervals(session.id)?
-    };
+    // Lê e analisa exclusivamente os intervalos reais gravados no Storage (B7).
+    let intervals = storage.list_intervals(session.id)?;
 
     review_manager.apply_to_engine(pattern_engine)?;
     let mut results = pattern_engine.evaluate_with_keys(session.id, 1, &intervals)?;
@@ -516,20 +472,92 @@ fn build_export_store(
     Ok(store)
 }
 
-fn default_export_path(format: ExportFormat) -> String {
-    let ext = match format {
-        ExportFormat::Markdown => "md",
-        ExportFormat::Json => "json",
-        ExportFormat::Csv => "csv",
+pub(crate) fn create_export_preview(
+    storage: &Storage,
+    plans_store: &[AutomationPlan],
+    pending_exports: &mut PendingExportQueue,
+    format: ExportFormat,
+    destination: Option<String>,
+    include_plans: Option<bool>,
+    session_ids: Option<Vec<String>>,
+) -> Result<ExportPreviewDto, DomainError> {
+    let dest = destination
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| {
+            DomainError::invalid_input(
+                "Informe um caminho de destino local explícito para a exportação",
+            )
+        })?;
+
+    let store = build_export_store(storage, plans_store)?;
+    let sessions = storage.list_sessions()?;
+
+    let selection = if include_plans.unwrap_or(false) {
+        if plans_store.is_empty() {
+            return Err(DomainError::invalid_input(
+                "Nenhum plano revisável disponível para exportar",
+            ));
+        }
+        ExportSelection::Plans(plans_store.iter().map(|p| p.id).collect())
+    } else if let Some(raw_ids) = session_ids {
+        if raw_ids.is_empty() {
+            return Err(DomainError::invalid_input(
+                "seleção de sessões para exportação está vazia",
+            ));
+        }
+        let mut parsed = Vec::with_capacity(raw_ids.len());
+        for raw in raw_ids {
+            parsed.push(parse_uuid(&raw, "session_id")?);
+        }
+        ExportSelection::Sessions(parsed)
+    } else if !sessions.is_empty() {
+        ExportSelection::Sessions(sessions.iter().map(|s| s.id).collect())
+    } else if !plans_store.is_empty() {
+        ExportSelection::Plans(plans_store.iter().map(|p| p.id).collect())
+    } else {
+        return Err(DomainError::invalid_input(
+            "não há sessões nem planos disponíveis para exportação",
+        ));
     };
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    std::env::temp_dir()
-        .join(format!("second-sight-export-{ts}.{ext}"))
-        .to_string_lossy()
-        .into_owned()
+
+    let service = LocalExportService::new(store);
+    let preview = service.preview(selection, format, &dest)?;
+    let dto = ExportPreviewDto {
+        preview_id: preview.preview_id.as_hyphenated().to_string(),
+        format: preview.format,
+        payload_minimal: preview.payload_minimal,
+        payload_hash_sha256: preview.payload_hash_sha256,
+        record_count: preview.record_count,
+        destination: dest.clone(),
+    };
+
+    pending_exports.insert(preview.preview_id, dest, service);
+    Ok(dto)
+}
+
+pub(crate) fn confirm_export_preview(
+    pending_exports: &mut PendingExportQueue,
+    preview_id: &str,
+    request_id: &str,
+) -> Result<ExportReceiptDto, DomainError> {
+    let p_id = parse_uuid(preview_id, "preview_id")?;
+    let r_id = parse_uuid(request_id, "request_id")?;
+    let entry = pending_exports.get(&p_id).ok_or_else(|| {
+        DomainError::consent_required("preview de exportação ausente ou já expirado")
+    })?;
+    let receipt = entry.service.confirm(p_id, r_id)?;
+    let destination = entry.destination.clone();
+    let _ = pending_exports.remove(&p_id);
+
+    Ok(ExportReceiptDto {
+        export_id: receipt.export_id.as_hyphenated().to_string(),
+        format: receipt.format,
+        payload_hash_sha256: receipt.payload_hash_sha256,
+        exported_at: receipt.exported_at,
+        status: receipt.status,
+        destination,
+    })
 }
 
 /// Lista até 3 oportunidades geradas pelo `DeterministicPatternEngine` (`AC11`).
@@ -543,12 +571,21 @@ pub fn opportunities_list(
         .pattern_engine
         .lock()
         .map_err(|_| DomainError::policy_unavailable("motor de análise indisponível"))?;
-    compute_opportunities_list(
-        &state.storage,
-        &mut engine,
-        &state.review_manager,
-        requested,
-    )
+    let review = state
+        .review_manager
+        .lock()
+        .map_err(|_| DomainError::policy_unavailable("gerenciador de revisão indisponível"))?;
+    let dtos = compute_opportunities_list(&state.storage, &mut engine, &review, requested)?;
+    if let Ok(mut map) = state.opp_sessions.lock() {
+        for dto in &dtos {
+            if let (Ok(opp_id), Ok(sid)) =
+                (Uuid::parse_str(&dto.id), Uuid::parse_str(&dto.session_id))
+            {
+                map.insert(opp_id, sid);
+            }
+        }
+    }
+    Ok(dtos)
 }
 
 /// Aplica veredito humano sobre uma oportunidade preservando evidência imutável (`AC12`).
@@ -564,13 +601,11 @@ pub fn opportunity_review(
         .pattern_engine
         .lock()
         .map_err(|_| DomainError::policy_unavailable("motor de análise indisponível"))?;
-    apply_opportunity_review(
-        &mut engine,
-        &state.review_manager,
-        opp_id,
-        verdict,
-        safe_note,
-    )
+    let review = state
+        .review_manager
+        .lock()
+        .map_err(|_| DomainError::policy_unavailable("gerenciador de revisão indisponível"))?;
+    apply_opportunity_review(&mut engine, &review, opp_id, verdict, safe_note)
 }
 
 /// Registra um ensaio pareado antes/depois e devolve o resumo estatístico (`AC14`).
@@ -586,7 +621,11 @@ pub fn trials_record(
 ) -> Result<TrialRecordResponseDto, DomainError> {
     let t_id = parse_uuid(&task_id, "task_id")?;
     let o_id = parse_optional_uuid(opportunity_id, "opportunity_id")?;
-    let (record, summary) = state.trial_service.record(
+    let trials = state
+        .trial_service
+        .lock()
+        .map_err(|_| DomainError::policy_unavailable("serviço de ensaios indisponível"))?;
+    let (record, summary) = trials.record(
         t_id,
         o_id,
         baseline_ms,
@@ -605,10 +644,12 @@ pub fn trials_summary(
     declared_weekly_frequency: Option<u32>,
 ) -> Result<(Vec<TrialRecord>, TrialSummary), DomainError> {
     let t_id = parse_uuid(&task_id, "task_id")?;
-    let records = state.trial_service.records_for_task(t_id)?;
-    let summary = state
+    let trials = state
         .trial_service
-        .summary(t_id, declared_weekly_frequency)?;
+        .lock()
+        .map_err(|_| DomainError::policy_unavailable("serviço de ensaios indisponível"))?;
+    let records = trials.records_for_task(t_id)?;
+    let summary = trials.summary(t_id, declared_weekly_frequency)?;
     Ok((records, summary))
 }
 
@@ -683,12 +724,15 @@ pub fn reports_get_weekly_kpis(
     opportunity_ids: Option<Vec<String>>,
 ) -> Result<WeeklyReportKpisDto, DomainError> {
     let ids = opportunity_ids.unwrap_or_default();
-    compute_weekly_report_kpis(
-        &state.storage,
-        &state.trial_service,
-        &state.review_manager,
-        &ids,
-    )
+    let trials = state
+        .trial_service
+        .lock()
+        .map_err(|_| DomainError::policy_unavailable("serviço de ensaios indisponível"))?;
+    let review = state
+        .review_manager
+        .lock()
+        .map_err(|_| DomainError::policy_unavailable("gerenciador de revisão indisponível"))?;
+    compute_weekly_report_kpis(&state.storage, &trials, &review, &ids)
 }
 
 /// Gera preview com `SHA-256` antes de gravar arquivo `.md`/`.json`/`.csv` (`AC16`).
@@ -698,46 +742,26 @@ pub fn export_preview(
     format: ExportFormat,
     destination: Option<String>,
     include_plans: Option<bool>,
-) -> Result<ExportPreview, DomainError> {
+    session_ids: Option<Vec<String>>,
+) -> Result<ExportPreviewDto, DomainError> {
     let plans = state
         .plans_store
         .lock()
         .map_err(|_| DomainError::policy_unavailable("repositório de planos indisponível"))?
         .clone();
-    let store = build_export_store(&state.storage, &plans)?;
-    let sessions = state.storage.list_sessions()?;
-
-    let selection = if include_plans.unwrap_or(false) && !plans.is_empty() {
-        ExportSelection::Plans(plans.iter().map(|p| p.id).collect())
-    } else if !sessions.is_empty() {
-        ExportSelection::Sessions(sessions.iter().map(|s| s.id).collect())
-    } else if !plans.is_empty() {
-        ExportSelection::Plans(plans.iter().map(|p| p.id).collect())
-    } else {
-        return Err(DomainError::invalid_input(
-            "não há sessões nem planos disponíveis para exportação",
-        ));
-    };
-
-    let dest = destination
-        .map(|d| d.trim().to_owned())
-        .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| default_export_path(format));
-
-    let service = LocalExportService::new(store);
-    let preview = service.preview(selection, format, &dest)?;
-
     let mut pending = state
         .pending_exports
         .lock()
         .map_err(|_| DomainError::policy_unavailable("fila de exportação indisponível"))?;
-    pending.insert(preview.preview_id, service);
-    if pending.len() > 16 {
-        if let Some(oldest_key) = pending.keys().next().copied() {
-            pending.remove(&oldest_key);
-        }
-    }
-    Ok(preview)
+    create_export_preview(
+        &state.storage,
+        &plans,
+        &mut pending,
+        format,
+        destination,
+        include_plans,
+        session_ids,
+    )
 }
 
 /// Confirma e grava o arquivo local correspondente ao `preview_id` (`AC16`).
@@ -746,24 +770,13 @@ pub fn export_confirm(
     state: State<'_, AppState>,
     preview_id: String,
     request_id: String,
-) -> Result<ExportReceipt, DomainError> {
-    let p_id = parse_uuid(&preview_id, "preview_id")?;
-    let r_id = parse_uuid(&request_id, "request_id")?;
+) -> Result<ExportReceiptDto, DomainError> {
     let mut pending = state
         .pending_exports
         .lock()
         .map_err(|_| DomainError::policy_unavailable("fila de exportação indisponível"))?;
-    let service = pending.get(&p_id).ok_or_else(|| {
-        DomainError::consent_required("preview de exportação ausente ou já expirado")
-    })?;
-    let receipt = service.confirm(p_id, r_id)?;
-    let _ = pending.remove(&p_id);
-    Ok(receipt)
+    confirm_export_preview(&mut pending, &preview_id, &request_id)
 }
-
-/// Helper interno para evitar aviso de importação não usada em `BTreeMap` caso
-/// seja utilizado em testes ou extensões futuras.
-pub(crate) type PendingExportMap = BTreeMap<Uuid, LocalExportService>;
 
 #[cfg(test)]
 mod tests {
@@ -890,5 +903,148 @@ mod tests {
             .draft(Uuid::new_v4(), "rm -rf /tmp/qualquer", "manual_checklist")
             .expect_err("must reject destructive command");
         assert_eq!(err.code, second_sight_core::ErrorCode::DeniedScope);
+    }
+
+    #[test]
+    fn b7_fixture_opportunities_reference_only_real_stored_interval_ids() {
+        let storage = Storage::open_in_memory().expect("in-memory storage");
+        let fixture_id = seed_fixture_demo(&storage).expect("seed fixture");
+
+        let stored_intervals = storage
+            .list_intervals(fixture_id)
+            .expect("stored intervals");
+        let stored_ids: std::collections::BTreeSet<Uuid> =
+            stored_intervals.iter().map(|i| i.id).collect();
+
+        let engine = DeterministicPatternEngine::new();
+        let raw_opps = engine
+            .evaluate_with_keys(fixture_id, 1, &stored_intervals)
+            .expect("evaluate real stored intervals");
+
+        assert!(
+            !raw_opps.is_empty(),
+            "fixture real deve produzir oportunidades R01/R02"
+        );
+        let rules: std::collections::BTreeSet<&str> =
+            raw_opps.iter().map(|(_, o)| o.rule_key.as_str()).collect();
+        assert!(rules.contains("R01"), "fixture real deve acionar R01@1");
+        assert!(rules.contains("R02"), "fixture real deve acionar R02@1");
+
+        for (_, opp) in &raw_opps {
+            assert!(!opp.evidence.interval_ids.is_empty());
+            for iv_id in &opp.evidence.interval_ids {
+                assert!(
+                    stored_ids.contains(iv_id),
+                    "interval_id {iv_id} da oportunidade não existe em activity_intervals"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn b6_export_requires_explicit_destination_and_plans_when_requested() {
+        let storage = Storage::open_in_memory().expect("in-memory storage");
+        let fixture_id = seed_fixture_demo(&storage).expect("seed fixture");
+        let mut pending = PendingExportQueue::new();
+
+        // Sem destino explícito -> erro (nunca cai em %TEMP%).
+        let err_no_dest = create_export_preview(
+            &storage,
+            &[],
+            &mut pending,
+            ExportFormat::Markdown,
+            None,
+            Some(false),
+            None,
+        )
+        .expect_err("export sem destino deve falhar");
+        assert_eq!(err_no_dest.code, second_sight_core::ErrorCode::InvalidInput);
+
+        let err_empty_dest = create_export_preview(
+            &storage,
+            &[],
+            &mut pending,
+            ExportFormat::Markdown,
+            Some("   ".to_owned()),
+            Some(false),
+            None,
+        )
+        .expect_err("export com destino vazio deve falhar");
+        assert_eq!(
+            err_empty_dest.code,
+            second_sight_core::ErrorCode::InvalidInput
+        );
+
+        // include_plans=true com 0 planos -> erro (nunca exporta sessões silenciosamente).
+        let tmp_path = std::env::temp_dir().join(format!("ss-b6-test-{}.md", Uuid::new_v4()));
+        let tmp_str = tmp_path.to_string_lossy().into_owned();
+        let err_no_plans = create_export_preview(
+            &storage,
+            &[],
+            &mut pending,
+            ExportFormat::Markdown,
+            Some(tmp_str.clone()),
+            Some(true),
+            None,
+        )
+        .expect_err("include_plans com 0 planos deve falhar");
+        assert_eq!(
+            err_no_plans.code,
+            second_sight_core::ErrorCode::InvalidInput
+        );
+
+        // Com destino explícito e session_ids filtrado -> destination no preview e no recibo.
+        let preview = create_export_preview(
+            &storage,
+            &[],
+            &mut pending,
+            ExportFormat::Markdown,
+            Some(tmp_str.clone()),
+            Some(false),
+            Some(vec![fixture_id.as_hyphenated().to_string()]),
+        )
+        .expect("preview válido com destino explícito");
+        assert_eq!(preview.destination, tmp_str);
+        assert_eq!(preview.record_count, 1);
+
+        let receipt = confirm_export_preview(
+            &mut pending,
+            &preview.preview_id,
+            &Uuid::new_v4().as_hyphenated().to_string(),
+        )
+        .expect("confirm válido");
+        assert_eq!(receipt.destination, tmp_str);
+        assert_eq!(receipt.payload_hash_sha256, preview.payload_hash_sha256);
+        assert!(tmp_path.exists());
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+
+    #[test]
+    fn obs3_pending_export_queue_evicts_oldest_not_smallest_uuid() {
+        let mut queue = PendingExportQueue::new();
+        let oldest_id = Uuid::from_u128(0xffff_ffff_ffff_4fff_8fff_ffff_ffff_ffff);
+        queue.insert(
+            oldest_id,
+            "C:\\Temp\\oldest.md".to_owned(),
+            LocalExportService::new(ExportDataStore::new()),
+        );
+        let mut ids = Vec::new();
+        for i in 1..=MAX_PENDING_EXPORTS {
+            let id = Uuid::from_u128(i as u128);
+            ids.push(id);
+            queue.insert(
+                id,
+                format!("C:\\Temp\\exp-{i}.md"),
+                LocalExportService::new(ExportDataStore::new()),
+            );
+        }
+        assert_eq!(queue.len(), MAX_PENDING_EXPORTS);
+        assert!(
+            queue.get(&oldest_id).is_none(),
+            "o preview mais antigo (maior UUID) deve ser despejado primeiro"
+        );
+        for id in ids {
+            assert!(queue.get(&id).is_some());
+        }
     }
 }
