@@ -42,11 +42,13 @@ jobs:
       - name: Formatação
         run: cargo fmt --all -- --check
 
-      - name: Checagem isolada de core, plataforma e storage (features explícitas)
+      - name: Checagem isolada de core, plataforma, storage, analysis e export (features explícitas)
         run: |
           cargo check --locked -p second-sight-core --all-targets
           cargo check --locked -p second-sight-platform --all-targets
           cargo check --locked -p second-sight-storage --all-targets
+          cargo check --locked -p second-sight-analysis --all-targets
+          cargo check --locked -p second-sight-export --all-targets
 
       - name: Clippy (avisos são erros)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
