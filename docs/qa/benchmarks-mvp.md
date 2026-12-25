@@ -1,8 +1,8 @@
 # Benchmarks Reais, Auditoria de Dependências e Acessibilidade — MVP (`S10.4`–`S10.6`)
 
 - **Data de consolidação:** 2026-12-25 (UTC)
-- **Commit base:** `52728e4` (`main`, pós-fechamento de `CP8`/`CP9`)
-- **Escopo:** consolidação verificável de hardware/toolchain, benchmarks reais medidos em Windows 11 x64, bundle de produção, auditoria de dependências/SBOM/segredos e checklist de acessibilidade.
+- **Commit base:** `d29423b` (`main`, pós-integração de `S10-A` e `S10-B`)
+- **Escopo:** consolidação verificável de hardware/toolchain, benchmarks reais medidos em Windows 11 x64, carga sintética de 30 dias (`S10.3`), bundle de produção, auditoria de dependências/SBOM/segredos e checklist de acessibilidade.
 
 > **Honestidade absoluta:** todos os números abaixo foram **efetivamente medidos** neste PC ou transcritos de registros reais do repositório ([`docs/research/ambiente.md`](../research/ambiente.md), [`docs/research/baseline-f0.md`](../research/baseline-f0.md) e [`docs/roadmap/mvp/S03-PLATFORM-WINDOWS-TRAY.md`](../roadmap/mvp/S03-PLATFORM-WINDOWS-TRAY.md)). Nenhum resultado prolongado de 30 min em bateria ou revisão manual com leitor de tela foi inventado.
 
@@ -88,7 +88,7 @@ Executados em `2026-12-25` neste worktree (`CARGO_TARGET_DIR = G:\t3\scratch\tar
 |---|---|---|
 | Sessão contínua de **30 min** em uso real com UI/SQLite ativos | **`NOT_RUN`** | Medição atual do core é de `10 min` (`600,46 s`) em `baseline_spike`; repetir em sessão real durante o piloto de 7 dias (`docs/qa/piloto-7d.md`). |
 | Impacto em **bateria / 2 perfis de energia** | **`NOT_RUN`** | PC de bancada (desktop sem bateria); requer medição adicional em notebook/bateria se aplicável ao uso final. |
-| Dashboard `p95 ≤ 500 ms` com base sintética de 30 dias | Ver frente **S10-A** | Coberto pela suíte de carga sintética Rust de `S10.3` (executada em paralelo na frente `S10-A`). |
+| Dashboard `p95 ≤ 500 ms` com base sintética de 30 dias | **`PASS`** (`s10_privacy_e2e_load`) | `30` sessões × `200` intervalos (`6 000` intervalos), `25` execuções medidas na `main`: **`p50 = 1,373 ms`**, **`p95 = 1,649 ms`**, **`max = 1,742 ms`** (meta `p95 ≤ 500 ms`). |
 
 ---
 

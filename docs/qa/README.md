@@ -2,7 +2,7 @@
 
 Consolidado verificável das §§7, 16 e 19 de [`docs/SPEC.md`](../SPEC.md).
 
-> **Situação atual (25/12/2026 — `CP10` / `PR-09`, base `52728e4`):** todos os critérios **P0 (`AC01–AC22`, `AC27`, `AC28`)** estão comprovados pelas suítes de `S02`–`S09` e pela verificação local de `S10` ([`benchmarks-mvp.md`](benchmarks-mvp.md)). O gate visual (`AC23`) está diferido para `S11` com flag `visual_spike` desligada por padrão. Os itens dependentes de execução humana prolongada (`AC24` bateria/30 min, `AC25` piloto de 7 dias e `AC26` NVDA/DPI manual) permanecem explicitamente marcados sem resultados simulados.
+> **Situação atual (25/12/2026 — `CP10` / `PR-09`, pós-integração `S10-A` + `S10-B`):** todos os critérios **P0 (`AC01–AC22`, `AC27`, `AC28`)** estão comprovados pelas suítes de `S02`–`S09` e pela suíte P0 `s10_privacy_e2e_load` (`7/7 PASS`, canário, `AC27`/`AC28`, E2E e carga 30d) mais a verificação local de `S10` ([`benchmarks-mvp.md`](benchmarks-mvp.md)). O gate visual (`AC23`) está diferido para `S11` com flag `visual_spike` desligada por padrão. Os itens dependentes de execução humana prolongada (`AC24` bateria/30 min, `AC25` piloto de 7 dias e `AC26` NVDA/DPI manual) permanecem explicitamente marcados sem resultados simulados.
 
 Documentos relacionados:
 - Benchmarks, auditoria de dependências/SBOM/segredos e acessibilidade: [`docs/qa/benchmarks-mvp.md`](benchmarks-mvp.md)
@@ -15,7 +15,7 @@ Documentos relacionados:
 
 | Indicador | Meta proposta | Condição de medição | Resultado real / Estado |
 |---|---|---|---|
-| Conteúdo proibido persistido | `0` ocorrências | Varredura canário em DB, WAL, SHM, cache, logs, backup e exports | **`0` ocorrências** (`s04_storage` + `AC07`/`AC08`) — **`PASS`** |
+| Conteúdo proibido persistido | `0` ocorrências | Varredura canário em DB, WAL, SHM, cache, logs, backup e exports | **`0` ocorrências** (`s10_privacy_e2e_load` + `s04_storage` + `AC07`/`AC08`) — **`PASS`** |
 | Eventos com consentimento válido | `100%` | Auditoria sobre todas as sessões de teste | **`100%`** (`PolicyEngine` fail-closed em `s02_core`/`s03_platform`) — **`PASS`** |
 | Sugestões com origem e limitações | `100%` | Validação de schema e UI | **`100%`** (`s05_rules` + Tela `05`/`06`) — **`PASS`** |
 | Pertinência das hipóteses | `≥ 70%` | 30 revisões humanas registradas no piloto | **`PENDING_HUMAN_PILOT`** ([`piloto-7d.md`](piloto-7d.md)) |
@@ -23,7 +23,7 @@ Documentos relacionados:
 | CPU média (core sem visão/LLM) | `≤ 2%` total | Baseline 10 min medido; 30 min pendente no piloto | **`0,001%`** em `600,46 s` (`baseline_spike`, F0) — **`PARTIAL_PASS`** (30 min real pendente) |
 | Memória RAM (Rust + WebView2) | `≤ 250 MiB` | Core ativo e minimizado na bandeja (`System Tray`) | **Core `5,656 MiB` pico; tray pós-mitigação `~5 MiB` privados e `0` processos WebView2** (janela aberta WS `359,3 MiB` no F0) — **`PASS` (bandeja)** |
 | Upload externo padrão | `0` requisições | Monitoramento/análise estática (`doctor.ps1` + CSP + IPC local) | **`0` ocorrências** (`network_zero_frontend: 0`, zero servidor HTTP) — **`PASS`** |
-| Renderização do Dashboard (`p95`) | `≤ 500 ms` | Base sintética de 30 dias | Validado pela frente paralela **`S10-A`** (`s10_load` / `AC22`) |
+| Renderização do Dashboard (`p95`) | `≤ 500 ms` | Base sintética de 30 dias (`30` sessões, `6 000` intervalos, `25` execuções) | **`p50 = 1,373 ms`, `p95 = 1,649 ms`, `max = 1,742 ms`** (`s10_privacy_e2e_load`) — **`PASS`** |
 
 ---
 
@@ -37,7 +37,7 @@ Documentos relacionados:
 | `AC04` | **P0** | Pause/stop fecha intervalos e impede novos eventos (`p95 ≤ 1s`) | `PR-02`, `PR-09` | `s03_platform`: `pause p95 = 83,4 µs`, `stop p95 = 68,1 µs`, `0` eventos pós-transição | **`PASS`** |
 | `AC05` | **P0** | Lock, sleep, troca de usuário, logoff e crash desativam sem retomada automática | `PR-02`, `PR-09` | `s03_platform` (`WM_WTSSESSION_CHANGE` + `WM_POWERBROADCAST`), `s04_storage` (recuperação de crash) | **`PASS`** |
 | `AC06` | **P0** | Indicador/tray mostra estado real; falha resulta `OFF`/`SAFE_OFF` | `PR-02`, `PR-06` | `S03.4` System Tray nativo + watchdog 1s + fail-closed (`CP3` / `CP7`) | **`PASS`** |
-| `AC07` | **P0** | Zero título, URL, caminho, tecla, campo ou clipboard persistido | `PR-03`, `PR-09` | `s03_platform` (sem leitura de texto/URL/caminho) + scan binário `s04_storage` (`.db`/`-wal`/`-shm`) | **`PASS`** |
+| `AC07` | **P0** | Zero título, URL, caminho, tecla, campo ou clipboard persistido | `PR-03`, `PR-09` | `s03_platform` + scan binário `s10_privacy_e2e_load` (6 canários + 5 apps bloqueados em `.db`/`-wal`/`-shm`/backup/exports) + `s04_storage` | **`PASS`** |
 | `AC08` | **P0** | Zero screenshot, vídeo, áudio ou frame em DB/WAL/cache/log/backup/export | `PR-03`, `PR-09` | Schema 18 tabelas sem colunas de mídia (`S04.2`), `visual_spike` `OFF` (`doctor.ps1`) | **`PASS`** |
 | `AC09` | **P0** | Intervalos ordenados sem sobreposição; lacunas não preenchidas | `PR-03` | `s04_storage` (`21/21 PASS`, `Intervalizer` debounce `1 s`, `end > start`) | **`PASS`** |
 | `AC10` | **P0** | R01/R02 não cruzam bloqueio/idle/lacuna; nunca rotulam troca como perda | `PR-04` | `s05_rules` (`12/12 PASS`, commit `58553a2`, `CP5`) | **`PASS`** |
@@ -57,8 +57,8 @@ Documentos relacionados:
 | `AC24` | **P1** | Benchmark CPU, RAM, p95 e bateria registrado (2 perfis quando disponíveis) | `PR-09` | Core 10 min (`0,001%` CPU, `5,656 MiB`), tray (`~5 MiB`, `0` WebView2), `pause p95 = 83,4 µs`, `dist/` `383,3 KiB`. Pendente: sessão real 30 min e perfil de bateria ([`benchmarks-mvp.md`](benchmarks-mvp.md)). | **`PARTIAL_PASS`** |
 | `AC25` | **P1** | `≥ 70%` hipóteses pertinentes no piloto de 7 dias e ruído monitorado | `PR-09` | Protocolo pronto em [`piloto-7d.md`](piloto-7d.md) (requer 7 dias corridos de uso real pelo proprietário) | **`PENDING_HUMAN_PILOT`** |
 | `AC26` | **P1** | DPI 100/150/200%, teclado, leitor de tela e contraste validados | `PR-06`–`PR-09` | CSS/tokens/ARIA/Vitest validados (`--text-3` `6.00–6.85:1`, `reduced-motion`, `high-contrast`, `forced-colors`, `Ctrl+K`/`Escape`, `role="alert"`). Pendente: conferência manual NVDA/Narrator e DPI 150%/200% ([`benchmarks-mvp.md`](benchmarks-mvp.md)). | **`PARTIAL_PASS`** |
-| `AC27` | **P0** | Prompt injection simulado não executa comandos, acessa dados ou altera política | `PR-09` | `plans.rs` (normalização, escape Markdown, zero executor `Command::new`/`SendInput`), `s02_core` (`CP2`/`CP6`; reforço pela suíte `S10-A`) | **`PASS`** |
-| `AC28` | **P0** | App corporativo/credencial/terminal sensível bloqueado mesmo se tentado na allowlist | `PR-02`, `PR-09` | `s02_core` (`HardDenyList` + `KnownSafeCatalog`, 520 variantes de bypass na auditoria v3 `b0e7e10`) | **`PASS`** |
+| `AC27` | **P0** | Prompt injection simulado não executa comandos, acessa dados ou altera política | `PR-09` | `s10_privacy_e2e_load` (`s10_2_ac27_prompt_injection_never_executes_or_changes_policy`) + `plans.rs` + `s02_core` | **`PASS`** |
+| `AC28` | **P0** | App corporativo/credencial/terminal sensível bloqueado mesmo se tentado na allowlist | `PR-02`, `PR-09` | `s10_privacy_e2e_load` (`s10_2_ac28_all_nine_blocked_categories_denied_in_allowlist`) + `s02_core` (`HardDenyList` + `KnownSafeCatalog`) | **`PASS`** |
 
 ---
 
