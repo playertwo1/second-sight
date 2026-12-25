@@ -1,6 +1,6 @@
 # S02 — Core: Consentimento e PolicyEngine Fail-Closed
 
-**Estado:** Não iniciada. **Checkpoint:** `CP2`. **PR:** `PR-02a`. **Índice:** [MVP](../MVP.md).
+**Estado:** Em andamento. **Checkpoint:** `CP2`. **PR:** `PR-02a`. **Índice:** [MVP](../MVP.md).
 
 **Resultado:** Domínio completo, `ConsentManager`, `PolicyEngine` fail-closed e contratos de erro discriminados implementados e provados em `second-sight-core`.
 

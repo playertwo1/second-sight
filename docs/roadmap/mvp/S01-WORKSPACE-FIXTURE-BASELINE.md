@@ -1,6 +1,6 @@
 # S01 — Workspace, Fixture Sintético e Spike Baseline
 
-**Estado:** Em auditoria `CP1` (Onda 0). **Checkpoint:** `CP1`. **PR:** `PR-01b`. **Índice:** [MVP](../MVP.md).
+**Estado:** Concluída (`CP1` = `PASS` em 25/12/2026). **Checkpoint:** `CP1`. **PR:** `PR-01b`. **Índice:** [MVP](../MVP.md).
 
 **Resultado:** Workspace modular Tauri v2 + Rust + React/TS compilando limpo, app fixture sintético com strings-canário funcional e spike mínimo provando `OFF`, `pause`, `lock` e baseline de CPU/RAM.
 
@@ -20,8 +20,8 @@
 - Baseline real de CPU e RAM registrado em `docs/research/baseline-f0.md` (meta alvo `CPU ≤ 2%`, `RAM ≤ 250 MiB`; se WebView2 estourar memória, registrar mitigação obrigatória de suspensão na bandeja).
 - Nenhuma UI avançada nem captura visual iniciada nesta fatia.
 
-## Evidências (`CP1` — aguardando reauditoria v2 `claude-opus-5-6` high)
-- Commit da fatia integrado: `f645ee6` (`feat(s01): criar workspace Tauri/Rust/React, fixture canario, spike baseline e CI`).
+## Evidências (`CP1` — aprovado na auditoria v3 `claude-opus-5-6` high)
+- Commits integrados: `f645ee6` (S01), `59d34d2` (MIT + `session_events.rs`), `994d5a4` (B1/B2/B3), `58f01dc` (B4 — veredito **`APROVADO`**).
 - Licença alinhada para `MIT` em `Cargo.toml`, `package.json` e `package-lock.json`.
 - Listener Win32 corrigido pós-auditoria v1: `WTSRegisterSessionNotification` + `RegisterSuspendResumeNotification(DEVICE_NOTIFY_WINDOW_HANDLE)` com `WindowState` em stack e `catch_unwind`, e `Win32_Graphics_Gdi` + `Win32_System_Power` declaradas explicitamente em `second-sight-platform/Cargo.toml`.
 - CSP reforçada com `base-uri 'none'; form-action 'none'`; CI atualizado com `--locked` e `cargo check --locked -p second-sight-platform --all-targets`.
