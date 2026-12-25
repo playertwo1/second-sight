@@ -9,9 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use second_sight_core::{
-    ActivityInterval, ActivityState, AppProfile, ConsentMode, ConsentRecord, DeleteScope,
-    DomainError, ObservationQuality, OpaqueAppId, PrivacyService, SessionState, StopReason,
-    KNOWN_SAFE_APP_KEYS, POLICY_VERSION,
+    ActivityInterval, ActivityState, AppProfile, ConsentMode, ConsentRecord, DomainError,
+    ObservationQuality, OpaqueAppId, SessionState, StopReason, KNOWN_SAFE_APP_KEYS, POLICY_VERSION,
 };
 use second_sight_storage::{current_utc_iso, Storage, StoredSession};
 use serde::{Deserialize, Serialize};
@@ -337,19 +336,17 @@ pub(crate) fn compute_interval_list(
 
 pub(crate) fn seed_fixture_demo(storage: &Storage) -> Result<Uuid, DomainError> {
     let session_id = Uuid::parse_str(FIXTURE_SESSION_ID).expect("UUID fixture válido");
-    let mut existing_consent_id: Option<Uuid> = None;
-    if let Some(existing) = storage.get_session(session_id)? {
-        if !storage.list_intervals(session_id)?.is_empty() {
-            return Ok(session_id);
-        }
-        // A sessão existia mas seus intervalos já expiraram na retenção: recria a demonstração.
-        existing_consent_id = Some(existing.consent_id);
-        let _ = storage.delete(DeleteScope::Session { session_id }, true)?;
+    let existing_session = storage.get_session(session_id)?;
+    if existing_session.is_some() && !storage.list_intervals(session_id)?.is_empty() {
+        return Ok(session_id);
     }
 
-    let consent_id = existing_consent_id.unwrap_or_else(|| {
-        Uuid::parse_str(FIXTURE_CONSENT_ID).expect("UUID consentimento fixture")
-    });
+    let consent_id = existing_session
+        .as_ref()
+        .map(|s| s.consent_id)
+        .unwrap_or_else(|| {
+            Uuid::parse_str(FIXTURE_CONSENT_ID).expect("UUID consentimento fixture")
+        });
     let now_iso = current_utc_iso();
     let allowed_keys = ["editor", "explorer", "terminal_fixture"];
     let mut allowed_ids = BTreeSet::new();
@@ -367,34 +364,39 @@ pub(crate) fn seed_fixture_demo(storage: &Storage) -> Result<Uuid, DomainError> 
         })?;
     }
 
-    if existing_consent_id.is_none() {
-        storage.insert_consent_record(&ConsentRecord {
-            id: consent_id,
-            scope_version: 1,
-            mode: ConsentMode::Metadata,
-            approved_at: now_iso.clone(),
-            expires_at: now_iso.clone(),
-            revoked_at: None,
-            policy_version: POLICY_VERSION.to_owned(),
-            allowed_app_ids: allowed_ids,
-        })?;
-    }
+    // Idempotente: reutiliza consent_records caso tenha sobrevivido a exclusão por sessão/idade.
+    storage.ensure_consent_record(&ConsentRecord {
+        id: consent_id,
+        scope_version: 1,
+        mode: ConsentMode::Metadata,
+        approved_at: now_iso.clone(),
+        expires_at: now_iso.clone(),
+        revoked_at: None,
+        policy_version: POLICY_VERSION.to_owned(),
+        allowed_app_ids: allowed_ids,
+    })?;
 
     // Sessão determinística de 15 minutos (900_000 ms) com intervalos reais que satisfazem:
     // - R01@1: >= 4 alternâncias adjacentes `editor <-> explorer` em janela de 10 min (>= 5 min ativos);
     // - R02@1: >= 3 retornos curtos (< 30 s) a `editor` via `terminal_fixture`;
     // - Idle (`EstimatedIdle`) e lacuna anônima `Unobserved` (`app_id: None`).
     let planned_ms = 15 * 60_000u64;
-    storage.create_session(&StoredSession {
-        id: session_id,
-        consent_id,
-        state: SessionState::Off,
-        started_at: now_iso.clone(),
-        ended_at: Some(now_iso),
-        planned_ms,
-        last_heartbeat_ms: planned_ms,
-        stop_reason: Some(StopReason::UserStopped),
-    })?;
+    if existing_session.is_some() {
+        // Preserva a linha em `sessions` (e portanto `opportunities`/`feedback` salvos pelo usuário),
+        // atualizando apenas `started_at`/`ended_at` para que a retenção não expire os novos intervalos.
+        storage.touch_session_timestamps(session_id, &now_iso, Some(&now_iso))?;
+    } else {
+        storage.create_session(&StoredSession {
+            id: session_id,
+            consent_id,
+            state: SessionState::Off,
+            started_at: now_iso.clone(),
+            ended_at: Some(now_iso),
+            planned_ms,
+            last_heartbeat_ms: planned_ms,
+            stop_reason: Some(StopReason::UserStopped),
+        })?;
+    }
 
     let editor = OpaqueAppId::from_normalized_key("editor");
     let explorer = OpaqueAppId::from_normalized_key("explorer");

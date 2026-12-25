@@ -1643,4 +1643,115 @@ mod tests {
         };
         assert!(!opps.is_empty());
     }
+
+    #[test]
+    fn v4_reseed_after_retention_preserves_user_notes_and_reseed_after_delete_session_works() {
+        use crate::ipc::activity::seed_fixture_demo;
+        use crate::ipc::insights::{apply_opportunity_review_on_state, compute_opportunities_list};
+        use second_sight_core::FeedbackVerdict;
+        use std::sync::Arc;
+
+        let tmp_dir = std::env::temp_dir().join(format!("ss-v4-reseed-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).expect("tmp dir");
+        let db_path = tmp_dir.join("second_sight.db");
+
+        // Cenário P3/P4: notas e descartes sobrevivem à retenção + reseed + reinício!
+        let dismissed_id = {
+            let storage = Arc::new(Storage::open(&db_path).expect("open db"));
+            let state = AppState::with_storage(Arc::clone(&storage), true);
+            let fixture_id = seed_fixture_demo(&state.storage).expect("seed initial");
+
+            let opps = {
+                let mut engine = state.pattern_engine.lock().expect("lock engine");
+                let review = state.review_manager.lock().expect("lock review");
+                compute_opportunities_list(&state.storage, &mut engine, &review, Some(fixture_id))
+                    .expect("opps")
+            };
+            assert!(opps.len() >= 2);
+            let d_id = opps[0].id.clone();
+            let u_id = opps[1].id.clone();
+
+            apply_opportunity_review_on_state(
+                &state,
+                &d_id,
+                FeedbackVerdict::Dismiss,
+                Some("nota descarte".to_owned()),
+            )
+            .expect("dismiss");
+            apply_opportunity_review_on_state(
+                &state,
+                &u_id,
+                FeedbackVerdict::Useful,
+                Some("nota util".to_owned()),
+            )
+            .expect("useful");
+
+            // Retenção EndOfSession limpa intervalos preservando as 2 revisões com nota.
+            apply_retention_setting_on_state(&state, RetentionPolicy::EndOfSession)
+                .expect("set EndOfSession");
+            apply_retention_setting_on_state(&state, RetentionPolicy::Days30).expect("set Days30");
+            assert_eq!(
+                state
+                    .storage
+                    .list_persisted_reviews()
+                    .expect("reviews")
+                    .len(),
+                2
+            );
+
+            // Reseed da demo deve preservar as 2 revisões no SQLite!
+            seed_fixture_demo(&state.storage).expect("reseed demo");
+            assert_eq!(
+                state
+                    .storage
+                    .list_persisted_reviews()
+                    .expect("reviews after reseed")
+                    .len(),
+                2
+            );
+            d_id
+        };
+
+        // Simula reinício do app: a sugestão descartada NÃO pode voltar e ambas notas seguem lá!
+        {
+            let storage = Arc::new(Storage::open(&db_path).expect("reopen db"));
+            let state = AppState::with_storage(Arc::clone(&storage), true);
+            let persisted = state
+                .storage
+                .list_persisted_reviews()
+                .expect("persisted after restart");
+            assert_eq!(persisted.len(), 2);
+
+            let opps = {
+                let mut engine = state.pattern_engine.lock().expect("lock engine");
+                let review = state.review_manager.lock().expect("lock review");
+                compute_opportunities_list(&state.storage, &mut engine, &review, None)
+                    .expect("opps after restart")
+            };
+            assert!(opps.iter().all(|o| o.id != dismissed_id));
+
+            // Cenário P5: excluir a sessão demo explicitamente e depois recarregar a demo DEVE funcionar!
+            let fixture_id = Uuid::parse_str("00000000-0000-4000-8000-0000000000d0").unwrap();
+            let del = execute_delete_data_on_state(
+                &state,
+                DeleteScopeDto::Session {
+                    session_id: fixture_id.as_hyphenated().to_string(),
+                },
+                true,
+            )
+            .expect("delete fixture session");
+            assert_eq!(del.report.deleted_sessions, 1);
+
+            let reseeded = seed_fixture_demo(&state.storage)
+                .expect("reseed após excluir sessão demo deve funcionar sem violar PK de consent");
+            assert_eq!(reseeded, fixture_id);
+            assert!(!state
+                .storage
+                .list_intervals(fixture_id)
+                .expect("intervals")
+                .is_empty());
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

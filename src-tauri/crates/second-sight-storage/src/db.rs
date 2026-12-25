@@ -180,9 +180,58 @@ impl Storage {
         Ok(())
     }
 
-    // -------------------------------------------------------------------------
-    // Sessions
-    // -------------------------------------------------------------------------
+    /// Insere um registro de consentimento de forma idempotente (`INSERT OR IGNORE`),
+    /// reutilizando o registro caso já exista (ex.: reseed da demo após exclusão por sessão).
+    pub fn ensure_consent_record(&self, record: &ConsentRecord) -> Result<(), DomainError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(|e| map_sqlite_err(&e))?;
+
+        tx.execute(
+            "INSERT OR IGNORE INTO consent_records (id, scope_version, mode, approved_at, expires_at, revoked_at, policy_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                record.id.as_hyphenated().to_string(),
+                i64::from(record.scope_version),
+                consent_mode_to_str(record.mode),
+                record.approved_at,
+                record.expires_at,
+                record.revoked_at,
+                record.policy_version,
+            ],
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+
+        for app_id in &record.allowed_app_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO consent_apps (consent_id, app_id) VALUES (?1, ?2)",
+                params![
+                    record.id.as_hyphenated().to_string(),
+                    app_id.as_hyphenated()
+                ],
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+        }
+
+        tx.commit().map_err(|e| map_sqlite_err(&e))?;
+        Ok(())
+    }
+
+    /// Atualiza apenas `started_at` e `ended_at` de uma sessão existente, preservando
+    /// integralmente `opportunities` e `feedback` vinculados a ela.
+    pub fn touch_session_timestamps(
+        &self,
+        session_id: Uuid,
+        started_at: &str,
+        ended_at: Option<&str>,
+    ) -> Result<(), DomainError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE sessions SET started_at = ?1, ended_at = ?2 WHERE id = ?3",
+            params![started_at, ended_at, session_id.as_hyphenated().to_string()],
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+        Ok(())
+    }
 
     /// Cria uma nova sessão em `sessions`.
     pub fn create_session(&self, session: &StoredSession) -> Result<(), DomainError> {
