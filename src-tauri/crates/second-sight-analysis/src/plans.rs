@@ -207,7 +207,11 @@ fn has_destructive_command_segment(segment: &str, after_pipe: bool) -> bool {
 
     for (idx, &raw_tok) in raw_tokens.iter().enumerate() {
         let (cmd, inline_flags) = split_command_and_inline_flags(raw_tok);
-        let rest = &tokens[idx.saturating_add(1).min(tokens.len())..];
+        let rest: Vec<&str> = raw_tokens[idx + 1..]
+            .iter()
+            .map(|t| clean_token(t))
+            .filter(|t| !t.is_empty())
+            .collect();
         let has_cmd_flag = inline_flags.is_some_and(is_cmd_destructive_flag)
             || rest.iter().any(|t| is_cmd_destructive_flag(t));
         let has_ps_flag = rest.iter().any(|t| is_ps_destructive_flag(t));
@@ -217,7 +221,7 @@ fn has_destructive_command_segment(segment: &str, after_pipe: bool) -> bool {
             "diskpart" | "bcdedit" | "invoke-expression" | "format-volume" | "clear-disk"
             | "initialize-disk" | "remove-partition" | "wipefs" => return true,
             c if c == "mkfs" || c.starts_with("mkfs.") => return true,
-            "iex" if idx == 0 || !rest.is_empty() => return true,
+            "iex" if idx == 0 && !rest.is_empty() => return true,
             "rm" if has_rm_flag || has_ps_flag => return true,
             "remove-item" | "ri" if has_ps_flag || has_rm_flag => return true,
             "del" | "erase" | "rd" | "rmdir" if has_cmd_flag || has_ps_flag => return true,
@@ -254,7 +258,7 @@ fn has_destructive_command_segment(segment: &str, after_pipe: bool) -> bool {
             "drop" if matches!(rest.first(), Some(&"table" | &"database")) => return true,
             "truncate" if rest.first() == Some(&"table") => return true,
             c if SHELL_EXECUTABLES.contains(&c)
-                && has_shell_remote_or_subst_exec(rest, segment) =>
+                && has_shell_remote_or_subst_exec(&rest, segment) =>
             {
                 return true;
             }
@@ -301,16 +305,16 @@ fn contains_destructive_pattern(text: &str) -> bool {
     }
 
     // Divide por separadores de pipeline/comando preservando detecção de `| <shell>`.
-    // Atenção: `| & iex` tem `&` após `|` (operador de chamada do PowerShell) — preserva `after_pipe` sobre `&`.
+    // Mantém `after_pipe = true` sobre `&` imediatamente após `|` (ex.: `iwr x | & iex`).
     let mut after_pipe = false;
     let mut start = 0usize;
     for (idx, ch) in lower.char_indices() {
-        if matches!(ch, '|' | ';') {
+        if matches!(ch, '|' | ';' | '&') {
             let segment = &lower[start..idx];
             if has_destructive_command_segment(segment, after_pipe) {
                 return true;
             }
-            after_pipe = ch == '|';
+            after_pipe = ch == '|' || (ch == '&' && after_pipe && segment.trim().is_empty());
             start = idx + ch.len_utf8();
         }
     }

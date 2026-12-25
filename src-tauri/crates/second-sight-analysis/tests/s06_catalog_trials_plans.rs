@@ -422,6 +422,28 @@ fn bloq1_v2_blocks_all_shell_cmd_ps_aliases_and_single_line_markdown_injection()
         "Format-Volume -DriveLetter D",
         "format.com d: /q",
         "Clear-Disk -Number 0 -RemoveData",
+        // Regressões v3 (`&&`, `&`, `{ }`, `( )` com espaços ou sem espaço):
+        "cd /tmp && rm -rf /",
+        "cd /tmp && rm -rf *",
+        "cd /tmp && rm -rf ./dados",
+        "& rm -rf /",
+        "{ rm -rf / }",
+        "( rm -rf / )",
+        "apagar tudo ; & rm -rf /",
+        r"& Remove-Item -Recurse C:\x",
+        r"& { Remove-Item -Recurse -Force C:\x }",
+        r"Get-ChildItem | % { Remove-Item -Recurse $_ }",
+        r"cd C:\ && del /s C:\dados",
+        r"cd C:\ && rd /s C:\dados",
+        r"cd C:\ && format d:",
+        r"echo ok && reg delete HKCU\Software\X",
+        "echo ok && taskkill /f /im x.exe",
+        "echo ok && shutdown /s /t 0",
+        "echo ok && drop table users",
+        "echo ok && cipher /w:C",
+        "echo ok&&rm -rf /",
+        "echo ok&rm -rf /",
+        r"echo ok&del /s /q C:\x",
     ];
 
     for payload in destructive_cases {
