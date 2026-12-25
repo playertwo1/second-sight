@@ -7,8 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, OptionalExtension};
 use second_sight_core::{
     classify_app, normalize_app_key, ActivityInterval, ActivityState, AppClassification,
-    AppProfile, ConsentMode, ConsentRecord, DomainError, HardDenyList, ObservationQuality,
-    OpaqueAppId, SessionState, StopReason,
+    AppProfile, ConsentMode, ConsentRecord, DomainError, FeedbackVerdict, HardDenyList,
+    ObservationQuality, OpaqueAppId, Opportunity, OpportunityConfidence, OpportunityStatus,
+    SessionState, StopReason,
 };
 use uuid::Uuid;
 
@@ -37,6 +38,21 @@ pub struct PrivacyAuditEntry {
     pub result: String,
     pub timestamp: String,
     pub policy_version: String,
+}
+
+/// Revisão/feedback de oportunidade persistida entre reinicializações (`AC12`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedOpportunityReview {
+    pub opportunity_id: Uuid,
+    pub session_id: Uuid,
+    pub rule_key: String,
+    pub rule_version: u32,
+    pub hypothesis: String,
+    pub confidence: String,
+    pub status: String,
+    pub verdict: FeedbackVerdict,
+    pub note: Option<String>,
+    pub updated_at: String,
 }
 
 /// Armazenamento local SQLite WAL protegido por mutex interno (`Send + Sync`).
@@ -482,6 +498,124 @@ impl Storage {
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| map_sqlite_err(&e))
     }
+
+    // -------------------------------------------------------------------------
+    // Opportunity reviews & feedback (`AC12`)
+    // -------------------------------------------------------------------------
+
+    /// Persiste a revisão/feedback de uma oportunidade nas tabelas existentes
+    /// (`rule_versions`, `opportunities`, `feedback`) sem alterar evidências brutas.
+    pub fn persist_opportunity_review(
+        &self,
+        opp: &Opportunity,
+        verdict: FeedbackVerdict,
+        note: Option<&str>,
+    ) -> Result<(), DomainError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(|e| map_sqlite_err(&e))?;
+
+        let new_rv_id = Uuid::new_v4().as_hyphenated().to_string();
+        tx.execute(
+            "INSERT OR IGNORE INTO rule_versions (id, rule_key, version, parameters_json, enabled)
+             VALUES (?1, ?2, ?3, '{}', 1)",
+            params![new_rv_id, opp.rule_key, i64::from(opp.rule_version)],
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+
+        let rule_version_id: String = tx
+            .query_row(
+                "SELECT id FROM rule_versions WHERE rule_key = ?1 AND version = ?2",
+                params![opp.rule_key, i64::from(opp.rule_version)],
+                |row| row.get(0),
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+
+        let opp_id = opp.id.as_hyphenated().to_string();
+        let sess_id = opp.session_id.as_hyphenated().to_string();
+        let confidence = opportunity_confidence_to_str(opp.confidence);
+        let status = opportunity_status_to_str(opp.status);
+
+        tx.execute(
+            "INSERT INTO opportunities (id, rule_version_id, session_id, kind, hypothesis, confidence, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                 hypothesis = excluded.hypothesis,
+                 confidence = excluded.confidence,
+                 status = excluded.status",
+            params![
+                opp_id,
+                rule_version_id,
+                sess_id,
+                opp.kind,
+                opp.hypothesis,
+                confidence,
+                status,
+                opp.created_at,
+            ],
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+
+        let now = current_utc_iso();
+        tx.execute(
+            "INSERT INTO feedback (opportunity_id, verdict, note, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(opportunity_id) DO UPDATE SET
+                 verdict = excluded.verdict,
+                 note = excluded.note,
+                 updated_at = excluded.updated_at",
+            params![opp_id, feedback_verdict_to_str(verdict), note, now],
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+
+        tx.commit().map_err(|e| map_sqlite_err(&e))?;
+        Ok(())
+    }
+
+    /// Lista todas as revisões de oportunidades persistidas no banco local.
+    pub fn list_persisted_reviews(&self) -> Result<Vec<PersistedOpportunityReview>, DomainError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT o.id, o.session_id, rv.rule_key, rv.version, o.hypothesis,
+                        o.confidence, o.status, f.verdict, f.note, f.updated_at
+                 FROM opportunities o
+                 INNER JOIN rule_versions rv ON rv.id = o.rule_version_id
+                 INNER JOIN feedback f ON f.opportunity_id = o.id
+                 ORDER BY f.updated_at DESC",
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let opp_str: String = row.get(0)?;
+                let sess_str: String = row.get(1)?;
+                let rule_key: String = row.get(2)?;
+                let rule_version: i64 = row.get(3)?;
+                let hypothesis: String = row.get(4)?;
+                let confidence: String = row.get(5)?;
+                let status: String = row.get(6)?;
+                let verdict_str: String = row.get(7)?;
+                let note: Option<String> = row.get(8)?;
+                let updated_at: String = row.get(9)?;
+
+                Ok(PersistedOpportunityReview {
+                    opportunity_id: Uuid::parse_str(&opp_str).unwrap_or_else(|_| Uuid::nil()),
+                    session_id: Uuid::parse_str(&sess_str).unwrap_or_else(|_| Uuid::nil()),
+                    rule_key,
+                    rule_version: rule_version.max(1) as u32,
+                    hypothesis,
+                    confidence,
+                    status,
+                    verdict: parse_feedback_verdict(&verdict_str),
+                    note,
+                    updated_at,
+                })
+            })
+            .map_err(|e| map_sqlite_err(&e))?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| map_sqlite_err(&e))
+    }
 }
 
 /// Aplica e verifica os pragmas obrigatórios de integridade e privacidade (`ADR-002`).
@@ -727,6 +861,44 @@ fn parse_stop_reason(s: &str) -> Option<StopReason> {
         "crash_recovered" => Some(StopReason::CrashRecovered),
         "scope_changed" => Some(StopReason::ScopeChanged),
         _ => None,
+    }
+}
+
+pub(crate) fn opportunity_confidence_to_str(confidence: OpportunityConfidence) -> &'static str {
+    match confidence {
+        OpportunityConfidence::Low => "low",
+        OpportunityConfidence::Medium => "medium",
+        OpportunityConfidence::Confirmed => "confirmed",
+    }
+}
+
+pub(crate) fn opportunity_status_to_str(status: OpportunityStatus) -> &'static str {
+    match status {
+        OpportunityStatus::Candidate => "candidate",
+        OpportunityStatus::NeedsConfirmation => "needs_confirmation",
+        OpportunityStatus::Actionable => "actionable",
+        OpportunityStatus::Dismissed => "dismissed",
+        OpportunityStatus::Trial => "trial",
+        OpportunityStatus::Measured => "measured",
+        OpportunityStatus::Archived => "archived",
+    }
+}
+
+pub(crate) fn feedback_verdict_to_str(verdict: FeedbackVerdict) -> &'static str {
+    match verdict {
+        FeedbackVerdict::Useful => "useful",
+        FeedbackVerdict::NotApplicable => "not_applicable",
+        FeedbackVerdict::EditHypothesis => "edit_hypothesis",
+        FeedbackVerdict::Dismiss => "dismiss",
+    }
+}
+
+fn parse_feedback_verdict(s: &str) -> FeedbackVerdict {
+    match s {
+        "useful" => FeedbackVerdict::Useful,
+        "not_applicable" => FeedbackVerdict::NotApplicable,
+        "edit_hypothesis" => FeedbackVerdict::EditHypothesis,
+        _ => FeedbackVerdict::Dismiss,
     }
 }
 

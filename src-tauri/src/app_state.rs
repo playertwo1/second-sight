@@ -10,19 +10,22 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use second_sight_analysis::{
-    DeterministicPatternEngine, InMemoryShortcutCatalog, InMemoryTrialService, MarkdownPlanService,
-    ReviewManager,
+    DeduplicationKey, DeterministicPatternEngine, FeedbackEntry, InMemoryShortcutCatalog,
+    InMemoryTrialService, MarkdownPlanService, ReviewManager,
 };
 use second_sight_core::{
-    AutomationPlan, ConsentManager, DomainError, MonotonicClock, OsLifecycleEvent, PolicyConfig,
-    SessionSnapshot, SessionState, StopReason, SystemMonotonicClock, KNOWN_SAFE_APP_KEYS,
+    AutomationPlan, ConsentManager, DeleteReport, DeleteScope, DomainError, MonotonicClock,
+    Opportunity, OpportunityConfidence, OpportunityEvidence, OpportunityStatus, OsLifecycleEvent,
+    PolicyConfig, RetentionPolicy, SessionSnapshot, SessionState, StopReason, SystemMonotonicClock,
+    KNOWN_SAFE_APP_KEYS, SCHEMA_VERSION,
 };
 use second_sight_platform::{to_lifecycle_event, SessionEventListener};
-use second_sight_storage::Storage;
+use second_sight_storage::{current_utc_iso, Storage};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::ipc::insights::PendingExportQueue;
+use crate::ipc::privacy_health::{parse_retention, SETTING_RETENTION};
 
 type SessionEventCallback = Arc<dyn Fn(&SessionSnapshot) + Send + Sync>;
 
@@ -233,7 +236,9 @@ impl AppState {
         Self::with_storage(storage, false)
     }
 
-    /// Inicializa o estado com uma instância explícita de [`Storage`].
+    /// Inicializa o estado com uma instância explícita de [`Storage`],
+    /// aplicando retenção automática configurada (`AC18`/`AC22`) e
+    /// reidratando revisões/feedback persistidos (`AC12`).
     #[must_use]
     pub fn with_storage(storage: Arc<Storage>, storage_is_file_backed: bool) -> Self {
         let (shared_clock, clock) = SharedClock::new();
@@ -244,7 +249,7 @@ impl AppState {
         let policy = PolicyConfig::new(allowed_keys);
         let consent = Arc::new(ConsentManager::new(shared_clock, policy));
 
-        Self {
+        let state = Self {
             consent,
             clock,
             storage,
@@ -268,7 +273,179 @@ impl AppState {
             quitting: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             fail_listener_start: AtomicBool::new(false),
+        };
+        let _ = state.apply_configured_retention(None);
+        state.reload_persisted_reviews();
+        state
+    }
+
+    /// Aplica a política de retenção salva em `settings` (`"retention_policy"`,
+    /// padrão `Days30` conforme `ADR-002`).
+    ///
+    /// - Se `EndOfSession` e `ended_session` for `Some(sid)`, limpa apenas aquela sessão.
+    /// - Se `EndOfSession` e `ended_session` for `None`, limpa todas as sessões já
+    ///   encerradas (`ended_at.is_some()`), somando contadores no `DeleteReport`.
+    /// - Se `Days1`/`Days7`/`Days30`, aplica corte temporal.
+    /// - Invalida `pending_exports` se qualquer item for removido.
+    pub fn apply_configured_retention(
+        &self,
+        ended_session: Option<Uuid>,
+    ) -> Result<DeleteReport, DomainError> {
+        let raw = self.storage.get_setting(SETTING_RETENTION)?;
+        let policy = parse_retention(raw.as_deref());
+        let now = current_utc_iso();
+
+        let report = if policy == RetentionPolicy::EndOfSession {
+            if let Some(sid) = ended_session {
+                self.storage
+                    .apply_retention(RetentionPolicy::EndOfSession, &now, Some(sid))?
+            } else {
+                let sessions = self.storage.list_sessions()?;
+                let mut deleted_intervals = 0u64;
+                let mut deleted_aggregates = 0u64;
+                let mut deleted_opportunities = 0u64;
+                let mut wal_checkpointed = true;
+                for session in sessions {
+                    if session.ended_at.is_some() {
+                        let r = self.storage.apply_retention(
+                            RetentionPolicy::EndOfSession,
+                            &now,
+                            Some(session.id),
+                        )?;
+                        deleted_intervals = deleted_intervals.saturating_add(r.deleted_intervals);
+                        deleted_aggregates =
+                            deleted_aggregates.saturating_add(r.deleted_aggregates);
+                        deleted_opportunities =
+                            deleted_opportunities.saturating_add(r.deleted_opportunities);
+                        wal_checkpointed &= r.wal_checkpointed;
+                    }
+                }
+                DeleteReport {
+                    scope: DeleteScope::OlderThanDays { days: 0 },
+                    deleted_sessions: 0,
+                    deleted_intervals,
+                    deleted_aggregates,
+                    deleted_opportunities,
+                    wal_checkpointed,
+                    completed_at: now,
+                }
+            }
+        } else {
+            self.storage.apply_retention(policy, &now, None)?
+        };
+
+        if report.deleted_sessions > 0
+            || report.deleted_intervals > 0
+            || report.deleted_aggregates > 0
+            || report.deleted_opportunities > 0
+        {
+            if let Ok(mut pending) = self.pending_exports.lock() {
+                pending.clear();
+            }
         }
+
+        Ok(report)
+    }
+
+    /// Reidrata revisões/feedback persistidos do SQLite no `ReviewManager` e no
+    /// `DeterministicPatternEngine`, preservando notas e supressões entre reinicializações.
+    pub fn reload_persisted_reviews(&self) {
+        let Ok(reviews) = self.storage.list_persisted_reviews() else {
+            return;
+        };
+        if reviews.is_empty() {
+            return;
+        }
+
+        // Recupera `dedup_key` e evidências reais para sessões que ainda possuem intervalos.
+        let session_ids: BTreeSet<Uuid> = reviews.iter().map(|r| r.session_id).collect();
+        let probe_engine = DeterministicPatternEngine::new().with_max_suggestions(usize::MAX);
+        let mut live_by_opp_id: BTreeMap<Uuid, (DeduplicationKey, Opportunity)> = BTreeMap::new();
+        for sid in session_ids {
+            if let Ok(intervals) = self.storage.list_intervals(sid) {
+                if !intervals.is_empty() {
+                    if let Ok(evaluated) = probe_engine.evaluate_with_keys(sid, 1, &intervals) {
+                        for (dedup_key, opp) in evaluated {
+                            live_by_opp_id.insert(opp.id, (dedup_key, opp));
+                        }
+                    }
+                }
+            }
+        }
+
+        let Ok(review_guard) = self.review_manager.lock() else {
+            return;
+        };
+        let Ok(mut engine_guard) = self.pattern_engine.lock() else {
+            return;
+        };
+        let mut opp_sessions_guard = self.opp_sessions.lock().ok();
+
+        for rev in reviews {
+            let confidence = match rev.confidence.as_str() {
+                "confirmed" => OpportunityConfidence::Confirmed,
+                "medium" => OpportunityConfidence::Medium,
+                _ => OpportunityConfidence::Low,
+            };
+            let status = match rev.status.as_str() {
+                "candidate" => OpportunityStatus::Candidate,
+                "actionable" => OpportunityStatus::Actionable,
+                "dismissed" => OpportunityStatus::Dismissed,
+                "trial" => OpportunityStatus::Trial,
+                "measured" => OpportunityStatus::Measured,
+                "archived" => OpportunityStatus::Archived,
+                _ => OpportunityStatus::NeedsConfirmation,
+            };
+
+            let (dedup_key, opp) = match live_by_opp_id.get(&rev.opportunity_id) {
+                Some((key, live_opp)) => {
+                    let mut restored = live_opp.clone();
+                    restored.hypothesis = rev.hypothesis;
+                    restored.confidence = confidence;
+                    restored.status = status;
+                    (Some(key.clone()), restored)
+                }
+                None => {
+                    let restored = Opportunity {
+                        schema_version: SCHEMA_VERSION,
+                        id: rev.opportunity_id,
+                        session_id: rev.session_id,
+                        rule_key: rev.rule_key,
+                        rule_version: rev.rule_version,
+                        kind: "persisted_review".to_owned(),
+                        hypothesis: rev.hypothesis,
+                        confidence,
+                        status,
+                        evidence: OpportunityEvidence {
+                            id: Uuid::nil(),
+                            observation_kind: "persisted_review".to_owned(),
+                            interval_ids: Vec::new(),
+                            count: 0,
+                            window_ms: 0,
+                            coverage_bps: 0,
+                            bounded_range: String::new(),
+                        },
+                        limitation: "O que não sabemos: apenas metadados persistidos; intervalos brutos podem ter expirado.".to_owned(),
+                        next_action: String::new(),
+                        created_at: rev.updated_at.clone(),
+                    };
+                    (None, restored)
+                }
+            };
+
+            let feedback = FeedbackEntry {
+                opportunity_id: rev.opportunity_id,
+                verdict: rev.verdict,
+                note: rev.note,
+                updated_at: rev.updated_at,
+            };
+            let _ = review_guard.restore_entry(dedup_key, opp, feedback);
+            if let Some(map) = opp_sessions_guard.as_mut() {
+                map.insert(rev.opportunity_id, rev.session_id);
+            }
+        }
+
+        let _ = review_guard.apply_to_engine(&mut engine_guard);
     }
 
     /// Limpa todo o estado efêmero em memória de insights, revisões, ensaios,

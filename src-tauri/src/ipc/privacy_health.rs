@@ -14,16 +14,14 @@ use second_sight_core::{
     DeleteReport, DeleteScope, DoctorCheck, DoctorReport, DomainError, RetentionPolicy,
     SessionState, POLICY_VERSION, SCHEMA_VERSION,
 };
-use second_sight_storage::{
-    current_utc_iso, PrivacyAuditEntry, Storage, DELETION_LIMITATIONS_NOTICE,
-};
+use second_sight_storage::{PrivacyAuditEntry, Storage, DELETION_LIMITATIONS_NOTICE};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
 use crate::app_state::AppState;
 
-const SETTING_RETENTION: &str = "retention_policy";
+pub(crate) const SETTING_RETENTION: &str = "retention_policy";
 const SETTING_CPU_LIMIT_PCT: &str = "cpu_limit_pct";
 const SETTING_PAUSE_ON_BATTERY: &str = "pause_on_battery_saver";
 const SETTING_SILENT_ALERTS: &str = "silent_alerts";
@@ -56,6 +54,15 @@ impl From<PrivacyAuditEntry> for PrivacyAuditDto {
     }
 }
 
+/// Resumo redigido de uma sessão armazenada para exclusão seletiva (`AC17`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredSessionSummaryDto {
+    pub id: String,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub state: String,
+}
+
 /// Visão geral redigida de privacidade e retenção (`privacy_get_overview`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivacyOverviewDto {
@@ -67,6 +74,7 @@ pub struct PrivacyOverviewDto {
     pub intervals_count: u64,
     pub aggregates_count: u64,
     pub opportunities_count: u64,
+    pub stored_sessions: Vec<StoredSessionSummaryDto>,
     pub privacy_audit: Vec<PrivacyAuditDto>,
     pub deletion_limitations_notice: String,
 }
@@ -127,7 +135,7 @@ pub struct SettingsUpdateDto {
     pub enable_command: Option<bool>,
 }
 
-fn retention_to_str(policy: RetentionPolicy) -> &'static str {
+pub(crate) fn retention_to_str(policy: RetentionPolicy) -> &'static str {
     match policy {
         RetentionPolicy::EndOfSession => "end_of_session",
         RetentionPolicy::Days1 => "days_1",
@@ -136,12 +144,23 @@ fn retention_to_str(policy: RetentionPolicy) -> &'static str {
     }
 }
 
-fn parse_retention(raw: Option<&str>) -> RetentionPolicy {
+pub(crate) fn parse_retention(raw: Option<&str>) -> RetentionPolicy {
     match raw {
         Some("end_of_session") => RetentionPolicy::EndOfSession,
         Some("days_1") => RetentionPolicy::Days1,
-        Some("days_30") => RetentionPolicy::Days30,
-        _ => RetentionPolicy::Days7,
+        Some("days_7") => RetentionPolicy::Days7,
+        _ => RetentionPolicy::Days30,
+    }
+}
+
+fn session_state_to_label(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Off => "OFF",
+        SessionState::ConsentPending => "CONSENT_PENDING",
+        SessionState::ActiveMetadata => "ACTIVE_METADATA",
+        SessionState::Paused => "PAUSED",
+        SessionState::Stopping => "STOPPING",
+        SessionState::SafeOff => "SAFE_OFF",
     }
 }
 
@@ -323,11 +342,21 @@ pub(crate) fn compute_privacy_overview(
 
     let mut intervals_count = 0u64;
     let mut aggregates_count = 0u64;
+    let mut stored_sessions = Vec::with_capacity(sessions.len());
     for session in &sessions {
-        intervals_count =
-            intervals_count.saturating_add(storage.list_intervals(session.id)?.len() as u64);
-        aggregates_count = aggregates_count
-            .saturating_add(storage.rebuild_session_aggregates(session.id)?.len() as u64);
+        let intervals = storage.list_intervals(session.id)?;
+        intervals_count = intervals_count.saturating_add(intervals.len() as u64);
+        let mut aggs = storage.get_session_aggregates(session.id)?;
+        if aggs.is_empty() && !intervals.is_empty() {
+            aggs = storage.rebuild_session_aggregates(session.id)?;
+        }
+        aggregates_count = aggregates_count.saturating_add(aggs.len() as u64);
+        stored_sessions.push(StoredSessionSummaryDto {
+            id: session.id.as_hyphenated().to_string(),
+            started_at: session.started_at.clone(),
+            ended_at: session.ended_at.clone(),
+            state: session_state_to_label(session.state).to_owned(),
+        });
     }
 
     let audit_entries = storage.list_privacy_audit()?;
@@ -346,19 +375,10 @@ pub(crate) fn compute_privacy_overview(
         intervals_count,
         aggregates_count,
         opportunities_count: 0,
+        stored_sessions,
         privacy_audit,
         deletion_limitations_notice: DELETION_LIMITATIONS_NOTICE.to_owned(),
     })
-}
-
-pub(crate) fn apply_retention_setting(
-    storage: &Storage,
-    retention: RetentionPolicy,
-) -> Result<DeleteReport, DomainError> {
-    storage.set_setting(SETTING_RETENTION, retention_to_str(retention))?;
-    let report = storage.apply_retention(retention, &current_utc_iso(), None)?;
-    let _ = storage.append_privacy_audit("retention_updated", "ok", POLICY_VERSION);
-    Ok(report)
 }
 
 pub(crate) fn execute_delete_data(
@@ -376,6 +396,11 @@ pub(crate) fn execute_delete_data(
         DeleteScopeDto::Session { session_id } => {
             let parsed = Uuid::parse_str(session_id.trim())
                 .map_err(|_| DomainError::invalid_input("session_id inválido"))?;
+            if storage.get_session(parsed)?.is_none() {
+                return Err(DomainError::invalid_input(
+                    "sessão selecionada não encontrada no armazenamento local",
+                ));
+            }
             DeleteScope::Session { session_id: parsed }
         }
         DeleteScopeDto::OlderThanDays { days } => {
@@ -390,6 +415,11 @@ pub(crate) fn execute_delete_data(
     };
 
     let (report, notice) = storage.delete_with_notice(domain_scope, true)?;
+    if matches!(report.scope, DeleteScope::Session { .. }) && report.deleted_sessions == 0 {
+        return Err(DomainError::invalid_input(
+            "sessão selecionada não encontrada no armazenamento local",
+        ));
+    }
     Ok(DeleteResultDto {
         report,
         notice: notice.to_owned(),
@@ -753,21 +783,43 @@ pub fn privacy_get_overview(state: State<'_, AppState>) -> Result<PrivacyOvervie
 }
 
 /// Persiste política de retenção e executa limpeza conforme `ADR-002`.
+pub(crate) fn apply_retention_setting_on_state(
+    state: &AppState,
+    retention: RetentionPolicy,
+) -> Result<DeleteReport, DomainError> {
+    state
+        .storage
+        .set_setting(SETTING_RETENTION, retention_to_str(retention))?;
+    let report = state.apply_configured_retention(None)?;
+    let _ = state
+        .storage
+        .append_privacy_audit("retention_updated", "ok", POLICY_VERSION);
+    Ok(report)
+}
+
+pub(crate) fn execute_restore_local_on_state(
+    state: &AppState,
+    path: &str,
+) -> Result<BackupResultDto, DomainError> {
+    let validated = validate_local_backup_path(path)?;
+    state.storage.restore_from(Path::new(&validated))?;
+    state.clear_all_ephemeral_insights();
+    state.reload_persisted_reviews();
+    let _ = state
+        .storage
+        .append_privacy_audit("backup_restored", "ok", POLICY_VERSION);
+    Ok(BackupResultDto {
+        ok: true,
+        message: "Backup local validado e restaurado com sucesso.".to_owned(),
+    })
+}
+
 #[tauri::command]
 pub fn privacy_set_retention(
     state: State<'_, AppState>,
     retention: RetentionPolicy,
 ) -> Result<DeleteReport, DomainError> {
-    let report = apply_retention_setting(&state.storage, retention)?;
-    if report.deleted_sessions > 0
-        || report.deleted_intervals > 0
-        || report.deleted_opportunities > 0
-    {
-        if let Ok(mut pending) = state.pending_exports.lock() {
-            pending.clear();
-        }
-    }
-    Ok(report)
+    apply_retention_setting_on_state(&state, retention)
 }
 
 /// Executa exclusão em cascata com confirmação explícita e aviso WAL/SSD (`AC17`).
@@ -795,15 +847,7 @@ pub fn privacy_restore_local(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<BackupResultDto, DomainError> {
-    let validated = validate_local_backup_path(&path)?;
-    state.storage.restore_from(Path::new(&validated))?;
-    let _ = state
-        .storage
-        .append_privacy_audit("backup_restored", "ok", POLICY_VERSION);
-    Ok(BackupResultDto {
-        ok: true,
-        message: "Backup local validado e restaurado com sucesso.".to_owned(),
-    })
+    execute_restore_local_on_state(&state, &path)
 }
 
 /// Executa diagnósticos redigidos do `IHealthService::doctor` (`SPEC.md` §17).
@@ -839,6 +883,7 @@ pub fn settings_update(
 #[cfg(test)]
 mod tests {
     use second_sight_core::ErrorCode;
+    use second_sight_storage::current_utc_iso;
 
     use super::*;
 
@@ -1146,5 +1191,348 @@ mod tests {
             assert_eq!(err.code, ErrorCode::ConsentRequired);
         }
         assert!(!export_path.exists());
+    }
+
+    fn seed_aged_session(storage: &Storage, days_ago: i64, active_ms: u64) -> Uuid {
+        use second_sight_core::{
+            ActivityInterval, ActivityState, AppProfile, ConsentMode, ConsentRecord,
+            ObservationQuality, OpaqueAppId, StopReason,
+        };
+        use second_sight_storage::{
+            epoch_secs_to_utc_iso, parse_utc_iso_to_epoch_secs, StoredSession,
+        };
+        use std::collections::BTreeSet;
+
+        let now_secs = parse_utc_iso_to_epoch_secs(&current_utc_iso()).expect("now secs");
+        let started_at = epoch_secs_to_utc_iso(now_secs - days_ago * 86_400);
+        let ended_at = epoch_secs_to_utc_iso(now_secs - days_ago * 86_400 + 600);
+
+        let editor = OpaqueAppId::from_normalized_key("editor");
+        storage
+            .upsert_app_profile(&AppProfile {
+                id: editor,
+                app_key: "editor".to_owned(),
+                label: "VS Code".to_owned(),
+                consent_scope: ConsentMode::Metadata,
+                enabled: true,
+                created_at: started_at.clone(),
+            })
+            .expect("upsert profile");
+
+        let consent_id = Uuid::new_v4();
+        let mut allowed = BTreeSet::new();
+        allowed.insert(editor);
+        storage
+            .insert_consent_record(&ConsentRecord {
+                id: consent_id,
+                scope_version: 1,
+                mode: ConsentMode::Metadata,
+                approved_at: started_at.clone(),
+                expires_at: ended_at.clone(),
+                revoked_at: None,
+                policy_version: POLICY_VERSION.to_owned(),
+                allowed_app_ids: allowed,
+            })
+            .expect("insert consent");
+
+        let session_id = Uuid::new_v4();
+        storage
+            .create_session(&StoredSession {
+                id: session_id,
+                consent_id,
+                state: SessionState::Off,
+                started_at,
+                ended_at: Some(ended_at),
+                planned_ms: active_ms,
+                last_heartbeat_ms: active_ms,
+                stop_reason: Some(StopReason::UserStopped),
+            })
+            .expect("create session");
+
+        storage
+            .insert_intervals(&[ActivityInterval {
+                id: Uuid::new_v4(),
+                session_id,
+                app_id: Some(editor),
+                start_ms: 0,
+                end_ms: active_ms,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            }])
+            .expect("insert interval");
+
+        let _ = storage
+            .rebuild_session_aggregates(session_id)
+            .expect("build aggregates");
+        session_id
+    }
+
+    #[test]
+    fn bloq1_reading_screens_preserves_30d_aggregates_after_7d_interval_expiry() {
+        use crate::ipc::activity::compute_dashboard_summary;
+        use crate::ipc::insights::compute_weekly_report_kpis;
+        use second_sight_analysis::{InMemoryTrialService, ReviewManager};
+
+        let storage = Storage::open_in_memory().expect("in-memory storage");
+        let sid = seed_aged_session(&storage, 10, 600_000);
+
+        let report = storage
+            .apply_retention(RetentionPolicy::Days30, &current_utc_iso(), None)
+            .expect("apply 30d retention");
+        assert_eq!(report.deleted_intervals, 1);
+        assert_eq!(report.deleted_aggregates, 0);
+        assert!(storage.list_intervals(sid).expect("intervals").is_empty());
+
+        // `rebuild_session_aggregates` direto também preserva agregados existentes.
+        let preserved = storage
+            .rebuild_session_aggregates(sid)
+            .expect("rebuild preserves aggregates");
+        assert_eq!(preserved.len(), 1);
+        assert_eq!(preserved[0].active_ms, 600_000);
+
+        // Leituras de overview, dashboard e relatório semanal mantêm 600_000 ms.
+        let overview = compute_privacy_overview(&storage).expect("overview");
+        assert_eq!(overview.retention_policy, RetentionPolicy::Days30);
+        assert_eq!(overview.intervals_count, 0);
+        assert_eq!(overview.aggregates_count, 1);
+
+        let summary = compute_dashboard_summary(&storage, SessionState::Off, Some(sid))
+            .expect("dashboard summary");
+        assert_eq!(summary.active_ms, 600_000);
+
+        let kpis = compute_weekly_report_kpis(
+            &storage,
+            &InMemoryTrialService::new(),
+            &ReviewManager::new(),
+            &[],
+        )
+        .expect("weekly kpis");
+        assert_eq!(kpis.total_active_ms, 600_000);
+    }
+
+    #[test]
+    fn bloq2_startup_retention_and_end_of_session_cleanup_work_automatically() {
+        use crate::ipc::activity::seed_fixture_demo;
+        use std::sync::Arc;
+
+        // Default sem configuração deve ser Days30 (ADR-002).
+        let fresh = Storage::open_in_memory().expect("fresh storage");
+        assert_eq!(
+            compute_privacy_overview(&fresh)
+                .expect("overview")
+                .retention_policy,
+            RetentionPolicy::Days30
+        );
+
+        // Sessão de 40 dias com Days1 salva -> reabrir AppState::with_storage remove intervalos e agregados.
+        let tmp_dir = std::env::temp_dir().join(format!("ss-bloq2-{}", Uuid::new_v4()));
+        let db_path = tmp_dir.join("retention.db");
+        let old_sid = {
+            let storage = Storage::open(&db_path).expect("open db");
+            let sid = seed_aged_session(&storage, 40, 600_000);
+            storage
+                .set_setting(SETTING_RETENTION, "days_1")
+                .expect("save days_1");
+            assert_eq!(storage.list_intervals(sid).expect("intervals").len(), 1);
+            sid
+        };
+        {
+            let storage = Arc::new(Storage::open(&db_path).expect("reopen db"));
+            let _state = AppState::with_storage(Arc::clone(&storage), true);
+            assert!(storage
+                .list_intervals(old_sid)
+                .expect("intervals after startup")
+                .is_empty());
+            assert!(storage
+                .get_session_aggregates(old_sid)
+                .expect("aggregates after startup")
+                .is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // privacy_set_retention(EndOfSession) com demo carregada remove imediatamente intervalos da sessão encerrada.
+        let state = AppState::new_in_memory();
+        let fixture_id = seed_fixture_demo(&state.storage).expect("seed fixture");
+        assert!(!state
+            .storage
+            .list_intervals(fixture_id)
+            .expect("fixture intervals before")
+            .is_empty());
+
+        let report = apply_retention_setting_on_state(&state, RetentionPolicy::EndOfSession)
+            .expect("set EndOfSession");
+        assert!(report.deleted_intervals > 0);
+        assert!(state
+            .storage
+            .list_intervals(fixture_id)
+            .expect("fixture intervals after")
+            .is_empty());
+    }
+
+    #[test]
+    fn bloq3_dismissed_review_and_note_persist_across_app_restart() {
+        use crate::ipc::activity::seed_fixture_demo;
+        use crate::ipc::insights::{apply_opportunity_review_on_state, compute_opportunities_list};
+        use second_sight_core::FeedbackVerdict;
+        use std::sync::Arc;
+
+        let tmp_dir = std::env::temp_dir().join(format!("ss-bloq3-{}", Uuid::new_v4()));
+        let db_path = tmp_dir.join("reviews.db");
+
+        let dismissed_r01_id = {
+            let storage = Arc::new(Storage::open(&db_path).expect("open db"));
+            let state = AppState::with_storage(Arc::clone(&storage), true);
+            let _fixture_id = seed_fixture_demo(&state.storage).expect("seed fixture");
+
+            let opps = {
+                let mut engine = state.pattern_engine.lock().expect("lock engine");
+                let review = state.review_manager.lock().expect("lock review");
+                compute_opportunities_list(&state.storage, &mut engine, &review, None)
+                    .expect("opportunities before dismiss")
+            };
+            let r01 = opps
+                .iter()
+                .find(|o| o.rule_key == "R01")
+                .expect("R01 present")
+                .clone();
+
+            let reviewed = apply_opportunity_review_on_state(
+                &state,
+                &r01.id,
+                FeedbackVerdict::Dismiss,
+                Some("minha nota".to_owned()),
+            )
+            .expect("dismiss R01 with note");
+            assert_eq!(reviewed.review_note.as_deref(), Some("minha nota"));
+            Uuid::parse_str(&r01.id).expect("r01 uuid")
+        };
+
+        // Recria AppState::with_storage sobre o mesmo arquivo .db.
+        {
+            let storage = Arc::new(Storage::open(&db_path).expect("reopen db"));
+            let state = AppState::with_storage(Arc::clone(&storage), true);
+
+            let persisted = state
+                .storage
+                .list_persisted_reviews()
+                .expect("list persisted reviews");
+            assert_eq!(persisted.len(), 1);
+            assert_eq!(persisted[0].opportunity_id, dismissed_r01_id);
+            assert_eq!(persisted[0].note.as_deref(), Some("minha nota"));
+            assert_eq!(persisted[0].verdict, FeedbackVerdict::Dismiss);
+
+            let fb = state
+                .review_manager
+                .lock()
+                .expect("lock review")
+                .get_feedback(dismissed_r01_id)
+                .expect("get feedback")
+                .expect("feedback restored");
+            assert_eq!(fb.note.as_deref(), Some("minha nota"));
+
+            let opps_after = {
+                let mut engine = state.pattern_engine.lock().expect("lock engine");
+                let review = state.review_manager.lock().expect("lock review");
+                compute_opportunities_list(&state.storage, &mut engine, &review, None)
+                    .expect("opportunities after restart")
+            };
+            assert!(
+                opps_after.iter().all(|o| o.id != dismissed_r01_id.as_hyphenated().to_string()),
+                "R01 descartada ({dismissed_r01_id}) não pode voltar a aparecer após reiniciar: {:?}",
+                opps_after.iter().map(|o| (&o.id, &o.rule_key, o.status)).collect::<Vec<_>>()
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn bloq4_overview_lists_sessions_and_delete_rejects_missing_session() {
+        use crate::ipc::activity::seed_fixture_demo;
+
+        let state = AppState::new_in_memory();
+        let fixture_id = seed_fixture_demo(&state.storage).expect("seed fixture");
+
+        let nonexistent = Uuid::new_v4().as_hyphenated().to_string();
+        let err = execute_delete_data_on_state(
+            &state,
+            DeleteScopeDto::Session {
+                session_id: nonexistent,
+            },
+            true,
+        )
+        .expect_err("exclusão de sessão inexistente deve falhar");
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+
+        let overview = compute_privacy_overview(&state.storage).expect("overview");
+        assert_eq!(overview.stored_sessions.len(), 1);
+        assert_eq!(
+            overview.stored_sessions[0].id,
+            fixture_id.as_hyphenated().to_string()
+        );
+        assert_eq!(overview.stored_sessions[0].state, "OFF");
+
+        let deleted = execute_delete_data_on_state(
+            &state,
+            DeleteScopeDto::Session {
+                session_id: fixture_id.as_hyphenated().to_string(),
+            },
+            true,
+        )
+        .expect("exclusão de sessão real deve suceder");
+        assert_eq!(deleted.report.deleted_sessions, 1);
+
+        let overview_after = compute_privacy_overview(&state.storage).expect("overview after");
+        assert!(overview_after.stored_sessions.is_empty());
+    }
+
+    #[test]
+    fn obs2_restore_local_invalidates_pending_export_preview() {
+        use crate::ipc::activity::seed_fixture_demo;
+        use crate::ipc::insights::{confirm_export_preview, create_export_preview};
+        use second_sight_core::ExportFormat;
+
+        let tmp_dir = std::env::temp_dir().join(format!("ss-obs2-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+        let backup_path = tmp_dir.join("backup.db");
+        let export_path = tmp_dir.join("export.md");
+
+        let state = AppState::new_in_memory();
+        let _fixture_id = seed_fixture_demo(&state.storage).expect("seed fixture");
+
+        let backup_res = execute_backup_local(&state.storage, &backup_path.to_string_lossy())
+            .expect("create backup");
+        assert!(backup_res.ok);
+
+        let preview = {
+            let plans = state.plans_store.lock().expect("lock plans").clone();
+            let mut pending = state.pending_exports.lock().expect("lock pending");
+            create_export_preview(
+                &state.storage,
+                &plans,
+                &mut pending,
+                ExportFormat::Markdown,
+                Some(export_path.to_string_lossy().into_owned()),
+                Some(false),
+                None,
+            )
+            .expect("export preview")
+        };
+
+        let restore_res = execute_restore_local_on_state(&state, &backup_path.to_string_lossy())
+            .expect("restore");
+        assert!(restore_res.ok);
+
+        let mut pending = state.pending_exports.lock().expect("lock pending");
+        let err = confirm_export_preview(
+            &mut pending,
+            &preview.preview_id,
+            &Uuid::new_v4().as_hyphenated().to_string(),
+        )
+        .expect_err("export_confirm deve falhar após restore");
+        assert_eq!(err.code, ErrorCode::ConsentRequired);
+        assert!(!export_path.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

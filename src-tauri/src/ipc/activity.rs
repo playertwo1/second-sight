@@ -216,7 +216,10 @@ pub(crate) fn compute_dashboard_summary(
 
     let lookup = known_safe_lookup();
     let intervals = storage.list_intervals(session.id)?;
-    let aggregates = storage.rebuild_session_aggregates(session.id)?;
+    let mut aggregates = storage.get_session_aggregates(session.id)?;
+    if aggregates.is_empty() && !intervals.is_empty() {
+        aggregates = storage.rebuild_session_aggregates(session.id)?;
+    }
 
     let mut active_ms = 0u64;
     let mut idle_ms = 0u64;

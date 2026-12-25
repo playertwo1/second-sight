@@ -68,7 +68,7 @@ try {
 
     $NsisDir = Join-Path $TargetDir "release\bundle\nsis"
     if (Test-Path $NsisDir) {
-        Get-ChildItem -Path $NsisDir -Filter *.exe | ForEach-Object {
+        Get-ChildItem -Path $NsisDir -Filter ("*{0}*setup.exe" -f $Version) | ForEach-Object {
             $Hash = Get-FileHash -Path $_.FullName -Algorithm SHA256
             $DestNsis = Join-Path $OutDir $_.Name
             Copy-Item -Path $_.FullName -Destination $DestNsis -Force
