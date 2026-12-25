@@ -295,18 +295,18 @@ impl<C: MonotonicClock> ConsentManager<C> {
         }
     }
 
-    fn drain_event_gate(&self) {
-        let _guard = self.event_gate.write().unwrap_or_else(|e| e.into_inner());
+    fn write_event_gate(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
+        self.event_gate.write().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Executa `f` sob barreira de leitura apenas se a sessão `session_id` continuar
     /// em [`SessionState::ActiveMetadata`].
     ///
-    /// Transições que saem de `ActiveMetadata` (`pause`, `stop`, `handle_os_event`,
-    /// `force_safe_off`, `tick_expiration` e `update_policy`) adquirem e soltam a escrita
-    /// desta barreira **após** liberar `self.inner`, drenando qualquer despacho em voo
-    /// antes de retornar (`AC04`). A closure `f` nunca deve chamar métodos que adquiram
-    /// escrita em `event_gate`.
+    /// Transições de estado (`confirm`, `pause`, `resume`, `stop`, `handle_os_event`,
+    /// `force_safe_off`, `tick_expiration` e `update_policy`) adquirem a escrita de
+    /// `event_gate` **antes** de travar `self.inner` (ordem única de locks `event_gate -> inner`),
+    /// garantindo que `consent.snapshot()` permaneça em `ActiveMetadata` durante toda a
+    /// execução de `f` e que nenhum callback inicie após a transição (`AC04`).
     pub fn dispatch_if_active<F>(&self, session_id: Uuid, f: F) -> bool
     where
         F: FnOnce(),
@@ -536,20 +536,12 @@ impl<C: MonotonicClock> ConsentManager<C> {
         request_id: Uuid,
         preview_id: Uuid,
     ) -> Result<SessionSnapshot, DomainError> {
+        let _gate = self.write_event_gate();
         let mut inner = self.lock_inner()?;
         let now = self.clock.now_ms();
 
         if let Some(cached) = inner.confirm_cache.lookup(&request_id, &preview_id)? {
-            let was_active = inner.snapshot.state == SessionState::ActiveMetadata;
-            if let Err(err) = inner.ensure_policy_and_os_active(now) {
-                let left_active =
-                    was_active && inner.snapshot.state != SessionState::ActiveMetadata;
-                drop(inner);
-                if left_active {
-                    self.drain_event_gate();
-                }
-                return Err(err);
-            }
+            inner.ensure_policy_and_os_active(now)?;
             if inner.snapshot.state != SessionState::ActiveMetadata
                 || inner.snapshot.session_id != cached.session_id
             {
@@ -559,14 +551,10 @@ impl<C: MonotonicClock> ConsentManager<C> {
             }
             if now >= inner.snapshot.expires_at_ms {
                 inner.transition_to_off(now, StopReason::Expired);
-                drop(inner);
-                self.drain_event_gate();
                 return Err(DomainError::session_expired("sessão expirada"));
             }
             if inner.snapshot.policy_scope_sha256 != inner.policy.scope_hash() {
                 inner.transition_to_off(now, StopReason::ScopeChanged);
-                drop(inner);
-                self.drain_event_gate();
                 return Err(DomainError::denied_scope(
                     "escopo alterado exige novo consentimento",
                 ));
@@ -664,6 +652,7 @@ impl<C: MonotonicClock> ConsentManager<C> {
         request_id: Uuid,
         session_id: Uuid,
     ) -> Result<SessionSnapshot, DomainError> {
+        let _gate = self.write_event_gate();
         let mut inner = self.lock_inner()?;
         let now = self.clock.now_ms();
 
@@ -701,8 +690,6 @@ impl<C: MonotonicClock> ConsentManager<C> {
 
         if now >= inner.snapshot.expires_at_ms {
             inner.transition_to_off(now, StopReason::Expired);
-            drop(inner);
-            self.drain_event_gate();
             return Err(DomainError::session_expired("sessão expirada"));
         }
 
@@ -712,8 +699,6 @@ impl<C: MonotonicClock> ConsentManager<C> {
         inner
             .pause_cache
             .insert(request_id, session_id, snapshot.clone());
-        drop(inner);
-        self.drain_event_gate();
         Ok(snapshot)
     }
 
@@ -726,20 +711,12 @@ impl<C: MonotonicClock> ConsentManager<C> {
         request_id: Uuid,
         session_id: Uuid,
     ) -> Result<SessionSnapshot, DomainError> {
+        let _gate = self.write_event_gate();
         let mut inner = self.lock_inner()?;
         let now = self.clock.now_ms();
 
         if let Some(cached) = inner.resume_cache.lookup(&request_id, &session_id)? {
-            let was_active = inner.snapshot.state == SessionState::ActiveMetadata;
-            if let Err(err) = inner.ensure_policy_and_os_active(now) {
-                let left_active =
-                    was_active && inner.snapshot.state != SessionState::ActiveMetadata;
-                drop(inner);
-                if left_active {
-                    self.drain_event_gate();
-                }
-                return Err(err);
-            }
+            inner.ensure_policy_and_os_active(now)?;
             if inner.snapshot.state != SessionState::ActiveMetadata
                 || inner.snapshot.session_id != Some(session_id)
             {
@@ -749,14 +726,10 @@ impl<C: MonotonicClock> ConsentManager<C> {
             }
             if now >= inner.snapshot.expires_at_ms {
                 inner.transition_to_off(now, StopReason::Expired);
-                drop(inner);
-                self.drain_event_gate();
                 return Err(DomainError::session_expired("sessão expirada"));
             }
             if inner.snapshot.policy_scope_sha256 != inner.policy.scope_hash() {
                 inner.transition_to_off(now, StopReason::ScopeChanged);
-                drop(inner);
-                self.drain_event_gate();
                 return Err(DomainError::denied_scope(
                     "escopo alterado exige novo consentimento",
                 ));
@@ -805,6 +778,7 @@ impl<C: MonotonicClock> ConsentManager<C> {
         session_id: Uuid,
         reason: StopReason,
     ) -> Result<SessionSnapshot, DomainError> {
+        let _gate = self.write_event_gate();
         let mut inner = self.lock_inner()?;
         let params = (session_id, reason);
         if let Some(cached) = inner.stop_cache.lookup(&request_id, &params)? {
@@ -841,21 +815,17 @@ impl<C: MonotonicClock> ConsentManager<C> {
         }
 
         let now = self.clock.now_ms();
-        let was_active = inner.snapshot.state == SessionState::ActiveMetadata;
         let snapshot = inner.transition_to_off(now, reason);
         inner
             .stop_cache
             .insert(request_id, params, snapshot.clone());
-        drop(inner);
-        if was_active {
-            self.drain_event_gate();
-        }
         Ok(snapshot)
     }
 
     /// Verifica expiração monotônica de sessão ou preview pendente e encerra para `OFF`.
     #[must_use]
     pub fn tick_expiration(&self) -> Option<SessionSnapshot> {
+        let _gate = self.write_event_gate();
         let mut inner = self.inner.lock().ok()?;
         let now = self.clock.now_ms();
         match inner.snapshot.state {
@@ -872,13 +842,7 @@ impl<C: MonotonicClock> ConsentManager<C> {
             }
             SessionState::ActiveMetadata | SessionState::Paused => {
                 if now >= inner.snapshot.expires_at_ms {
-                    let was_active = inner.snapshot.state == SessionState::ActiveMetadata;
-                    let snapshot = inner.transition_to_off(now, StopReason::Expired);
-                    drop(inner);
-                    if was_active {
-                        self.drain_event_gate();
-                    }
-                    Some(snapshot)
+                    Some(inner.transition_to_off(now, StopReason::Expired))
                 } else {
                     None
                 }
@@ -890,11 +854,11 @@ impl<C: MonotonicClock> ConsentManager<C> {
     /// Aplica evento de ciclo de vida do SO ou falha de indicador/política (fail-closed).
     #[must_use]
     pub fn handle_os_event(&self, event: OsLifecycleEvent) -> SessionSnapshot {
+        let _gate = self.write_event_gate();
         let Ok(mut inner) = self.inner.lock() else {
             return poisoned_safe_off_snapshot(StopReason::PolicyFailure);
         };
         let now = self.clock.now_ms();
-        let was_active = inner.snapshot.state == SessionState::ActiveMetadata;
 
         match event {
             OsLifecycleEvent::SessionLock => {
@@ -957,29 +921,18 @@ impl<C: MonotonicClock> ConsentManager<C> {
             }
         }
 
-        let snapshot = inner.snapshot.clone();
-        let left_active = was_active && snapshot.state != SessionState::ActiveMetadata;
-        drop(inner);
-        if left_active {
-            self.drain_event_gate();
-        }
-        snapshot
+        inner.snapshot.clone()
     }
 
     /// Força transição imediata para `SAFE_OFF` com o motivo informado.
     #[must_use]
     pub fn force_safe_off(&self, reason: StopReason) -> SessionSnapshot {
+        let _gate = self.write_event_gate();
         let Ok(mut inner) = self.inner.lock() else {
             return poisoned_safe_off_snapshot(reason);
         };
         let now = self.clock.now_ms();
-        let was_active = inner.snapshot.state == SessionState::ActiveMetadata;
-        let snapshot = inner.transition_to_safe_off(now, reason);
-        drop(inner);
-        if was_active {
-            self.drain_event_gate();
-        }
-        snapshot
+        inner.transition_to_safe_off(now, reason)
     }
 
     /// Permite sair de `SAFE_OFF` exclusivamente para `OFF` (nunca `ACTIVE_METADATA`)
@@ -1016,17 +969,13 @@ impl<C: MonotonicClock> ConsentManager<C> {
     /// Atualiza a política. Se corrompida, força `SAFE_OFF` (`AC20`). Se o escopo
     /// mudar durante sessão ativa/pausada/pendente, encerra para `OFF` (`AC03`).
     pub fn update_policy(&self, new_policy: PolicyConfig) -> Result<(), DomainError> {
+        let _gate = self.write_event_gate();
         let mut inner = self.lock_inner()?;
         let now = self.clock.now_ms();
-        let was_active = inner.snapshot.state == SessionState::ActiveMetadata;
 
         if new_policy.verify_integrity().is_err() {
             inner.policy_corrupted = true;
             inner.transition_to_safe_off(now, StopReason::PolicyFailure);
-            drop(inner);
-            if was_active {
-                self.drain_event_gate();
-            }
             return Err(DomainError::policy_unavailable(
                 "nova política reprovou verificação de integridade",
             ));
@@ -1038,17 +987,11 @@ impl<C: MonotonicClock> ConsentManager<C> {
         inner.policy_corrupted = false;
         inner.snapshot.policy_version = inner.policy.policy_version.clone();
 
-        let mut left_active = false;
         if old_scope != new_scope {
             inner.snapshot.policy_scope_sha256 = new_scope;
             if inner.has_live_session_or_preview() {
                 inner.transition_to_off(now, StopReason::ScopeChanged);
-                left_active = was_active;
             }
-        }
-        drop(inner);
-        if left_active {
-            self.drain_event_gate();
         }
 
         Ok(())
