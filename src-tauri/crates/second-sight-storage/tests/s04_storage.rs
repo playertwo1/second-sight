@@ -1830,3 +1830,165 @@ fn r1_retention_preserves_confirmed_trial_measured_and_noted_opportunities_and_d
         assert_eq!(fb_cnt, 0);
     }
 }
+
+#[test]
+fn r2_delete_unused_app_preserves_other_app_opportunities_and_notes() {
+    let dir_path = temp_dir("r2-unused-app-isolation");
+    let _guard = TempDirGuard(dir_path.clone());
+    let db_path = dir_path.join("second_sight.db");
+    let storage = Storage::open(&db_path).expect("open storage");
+
+    let editor = make_profile("editor", "Editor");
+    let explorer = make_profile("explorer", "Explorer");
+    storage.upsert_app_profile(&editor).expect("upsert editor");
+    storage
+        .upsert_app_profile(&explorer)
+        .expect("upsert explorer");
+
+    // Consentimento autoriza ambos, mas apenas `explorer` é usado nas sessões.
+    let consent = make_consent(&[editor.id, explorer.id]);
+    storage
+        .insert_consent_record(&consent)
+        .expect("insert consent");
+
+    let recent_session_id = Uuid::new_v4();
+    let old_session_id = Uuid::new_v4();
+    let recent_start = "2026-12-20T09:00:00Z";
+    let old_start = "2026-12-10T10:00:00Z";
+    let now_utc = "2026-12-20T10:00:00Z";
+
+    storage
+        .create_session(&StoredSession {
+            id: recent_session_id,
+            consent_id: consent.id,
+            state: SessionState::Off,
+            started_at: recent_start.to_owned(),
+            ended_at: Some("2026-12-20T09:30:00Z".to_owned()),
+            planned_ms: 1_800_000,
+            last_heartbeat_ms: 5_000,
+            stop_reason: Some(StopReason::UserStopped),
+        })
+        .expect("recent session");
+    storage
+        .create_session(&StoredSession {
+            id: old_session_id,
+            consent_id: consent.id,
+            state: SessionState::Off,
+            started_at: old_start.to_owned(),
+            ended_at: Some("2026-12-10T10:30:00Z".to_owned()),
+            planned_ms: 1_800_000,
+            last_heartbeat_ms: 5_000,
+            stop_reason: Some(StopReason::UserStopped),
+        })
+        .expect("old session");
+
+    let iv_recent = Uuid::new_v4();
+    let iv_old = Uuid::new_v4();
+    storage
+        .insert_intervals(&[
+            ActivityInterval {
+                id: iv_recent,
+                session_id: recent_session_id,
+                app_id: Some(explorer.id),
+                start_ms: 0,
+                end_ms: 5_000,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            },
+            ActivityInterval {
+                id: iv_old,
+                session_id: old_session_id,
+                app_id: Some(explorer.id),
+                start_ms: 0,
+                end_ms: 5_000,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            },
+        ])
+        .expect("insert explorer intervals");
+    storage
+        .rebuild_session_aggregates(recent_session_id)
+        .expect("agg recent");
+    storage
+        .rebuild_session_aggregates(old_session_id)
+        .expect("agg old");
+
+    let rule_id = Uuid::new_v4().as_hyphenated().to_string();
+    let opp_recent = Uuid::new_v4().as_hyphenated().to_string();
+    let opp_old = Uuid::new_v4().as_hyphenated().to_string();
+    {
+        let raw = Connection::open(&db_path).expect("raw conn");
+        raw.execute(
+            "INSERT INTO rule_versions (id, rule_key, version, parameters_json, enabled)
+             VALUES (?1, 'r2_rule', 1, '{}', 1)",
+            [&rule_id],
+        )
+        .expect("rule");
+        for (opp_id, sid, iv, ts) in [
+            (
+                &opp_recent,
+                recent_session_id.as_hyphenated().to_string(),
+                iv_recent,
+                recent_start,
+            ),
+            (
+                &opp_old,
+                old_session_id.as_hyphenated().to_string(),
+                iv_old,
+                old_start,
+            ),
+        ] {
+            raw.execute(
+                "INSERT INTO opportunities (id, rule_version_id, session_id, kind, hypothesis, confidence, status, created_at)
+                 VALUES (?1, ?2, ?3, 'k', 'explorer only', 'confirmed', 'measured', ?4)",
+                rusqlite::params![opp_id, &rule_id, &sid, ts],
+            )
+            .expect("opp");
+            raw.execute(
+                "INSERT INTO opportunity_evidence (id, opportunity_id, observation_kind, interval_ids_json, count, coverage_bps, bounded_range)
+                 VALUES (?1, ?2, 'focus', ?3, 1, 10000, '0..5000')",
+                rusqlite::params![
+                    Uuid::new_v4().as_hyphenated().to_string(),
+                    opp_id,
+                    format!("[\"{}\"]", iv.as_hyphenated())
+                ],
+            )
+            .expect("evidence");
+            raw.execute(
+                "INSERT INTO feedback (opportunity_id, verdict, note, updated_at)
+                 VALUES (?1, 'useful', 'nota do explorer', ?2)",
+                rusqlite::params![opp_id, ts],
+            )
+            .expect("feedback");
+        }
+    }
+
+    // Retenção Days30 apaga intervalos da sessão de 10 dias, mas preserva agregados só de `explorer`.
+    storage
+        .apply_retention(RetentionPolicy::Days30, now_utc, None)
+        .expect("retention 30d");
+
+    // Excluir `editor` (autorizado mas nunca usado) NÃO pode apagar nenhuma oportunidade/nota de `explorer`.
+    let del = storage
+        .delete(DeleteScope::App { app_id: editor.id }, true)
+        .expect("delete unused editor");
+    assert_eq!(del.deleted_opportunities, 0);
+
+    {
+        let raw = Connection::open(&db_path).expect("raw conn");
+        let opp_cnt: i64 = raw
+            .query_row("SELECT COUNT(*) FROM opportunities", [], |r| r.get(0))
+            .expect("opp cnt");
+        let ev_cnt: i64 = raw
+            .query_row("SELECT COUNT(*) FROM opportunity_evidence", [], |r| {
+                r.get(0)
+            })
+            .expect("ev cnt");
+        let fb_cnt: i64 = raw
+            .query_row("SELECT COUNT(*) FROM feedback", [], |r| r.get(0))
+            .expect("fb cnt");
+        assert_eq!(opp_cnt, 2);
+        assert_eq!(ev_cnt, 2);
+        assert_eq!(fb_cnt, 2);
+    }
+}

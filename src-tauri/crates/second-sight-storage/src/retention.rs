@@ -277,14 +277,21 @@ impl PrivacyService for Storage {
                         }
                     }
 
-                    // Também localiza sessões via consent_apps para cobrir oportunidades que
-                    // sobreviveram à retenção de intervalos e agregados (R1 + N2).
+                    // Também localiza sessões via consent_apps APENAS quando a sessão não tem
+                    // mais intervalos nem agregados (evita apagar oportunidades de outros apps
+                    // quando o app foi autorizado no consentimento mas não usado — R2).
                     {
                         let mut stmt = tx
                             .prepare(
                                 "SELECT DISTINCT s.id FROM sessions s
                                  JOIN consent_apps ca ON ca.consent_id = s.consent_id
-                                 WHERE ca.app_id = ?1",
+                                 WHERE ca.app_id = ?1
+                                   AND NOT EXISTS (
+                                       SELECT 1 FROM activity_intervals i WHERE i.session_id = s.id
+                                   )
+                                   AND NOT EXISTS (
+                                       SELECT 1 FROM session_aggregates g WHERE g.session_id = s.id
+                                   )",
                             )
                             .map_err(|e| map_sqlite_err(&e))?;
                         let rows = stmt
