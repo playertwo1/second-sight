@@ -19,11 +19,40 @@ use crate::error::{DomainError, ErrorCode};
 use crate::sha256::sha256_hex;
 use crate::traits::PolicyEngine;
 
-/// Normaliza uma chave bruta de aplicativo para comparação segura.
+/// Retorna `true` para caracteres Unicode invisíveis ou de controle bidirecional.
+fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Verifica se `raw` contém `:` fora de um prefixo de unidade absoluto (`C:\` ou `C:/`).
+fn has_disallowed_colon(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b':' {
+            let is_drive_prefix = i == 1
+                && bytes[0].is_ascii_alphabetic()
+                && matches!(bytes.get(2), Some(b'\\' | b'/'));
+            if !is_drive_prefix {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Normaliza uma chave bruta de aplicativo para comparação segura de permissão.
 ///
 /// Extrai apenas o nome-base (remove prefixos `/` e `\`), rejeita strings
-/// vazias, com caracteres de controle, espaços nas extremidades ou `..`,
-/// converte para lowercase e remove o sufixo final `.exe`.
+/// vazias, com caracteres de controle, espaços nas extremidades, `..`, `:`,
+/// drive relativo (`C:chrome.exe`), ponto final (`chrome.`, `chrome.exe.`),
+/// `.exe` residual (`chrome.exe.exe`) e qualquer caractere não-ASCII (incluindo
+/// invisíveis `U+200B`/`U+202E` e homóglifos cirílicos como `сhrome`).
 ///
 /// Qualquer entrada inválida, vazia ou ambígua retorna `None` (= negado).
 #[must_use]
@@ -34,10 +63,16 @@ pub fn normalize_app_key(raw: &str) -> Option<String> {
     if raw.trim() != raw {
         return None;
     }
-    if raw.chars().any(char::is_control) {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || is_invisible_or_bidi(c))
+    {
         return None;
     }
     if raw.contains("..") {
+        return None;
+    }
+    if has_disallowed_colon(raw) {
         return None;
     }
 
@@ -48,14 +83,54 @@ pub fn normalize_app_key(raw: &str) -> Option<String> {
     if basename.trim() != basename {
         return None;
     }
+    if !basename.is_ascii() {
+        return None;
+    }
+    if basename.contains(':') {
+        return None;
+    }
+    if basename.ends_with('.') {
+        return None;
+    }
 
     let lower = basename.to_ascii_lowercase();
     let stripped = lower.strip_suffix(".exe").unwrap_or(&lower);
     if stripped.is_empty() || stripped == "." {
         return None;
     }
+    if stripped.trim() != stripped {
+        return None;
+    }
+    if stripped.ends_with('.') || stripped.ends_with(".exe") {
+        return None;
+    }
 
     Some(stripped.to_owned())
+}
+
+/// Normaliza uma chave bruta exclusivamente para classificação na [`HardDenyList`],
+/// aplicando folding ASCII de diacríticos latinos (ex.: `Itaú.exe` -> `itau`).
+fn fold_for_hard_deny(raw: &str) -> String {
+    let basename = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let mut folded = String::with_capacity(basename.len());
+    for c in basename.chars() {
+        if c.is_control() || is_invisible_or_bidi(c) {
+            continue;
+        }
+        let mapped = match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 'u',
+            'ç' | 'Ç' => 'c',
+            other if other.is_ascii() => other.to_ascii_lowercase(),
+            other => other,
+        };
+        folded.push(mapped);
+    }
+    let trimmed = folded.trim().trim_end_matches('.');
+    trimmed.strip_suffix(".exe").unwrap_or(trimmed).to_owned()
 }
 
 /// Categorias fixas de exclusão rígida (`SPEC.md` §3.1, `AC28`).
@@ -81,6 +156,8 @@ const EXACT_BROWSER: &[&str] = &[
     "firefox",
     "brave",
     "opera",
+    "opera_gx",
+    "iexplore",
     "vivaldi",
     "safari",
     "arc",
@@ -105,6 +182,7 @@ const EXACT_EMAIL: &[&str] = &[
 const EXACT_MESSAGING: &[&str] = &[
     "teams",
     "ms-teams",
+    "msteams",
     "slack",
     "discord",
     "whatsapp",
@@ -152,8 +230,23 @@ const EXACT_FINANCE: &[&str] = &[
 ];
 
 const EXACT_SENSITIVE_TERMINAL: &[&str] = &[
+    "powershell",
+    "pwsh",
+    "cmd",
+    "wsl",
+    "bash",
+    "git-bash",
+    "wt",
+    "windowsterminal",
+    "conhost",
     "ssh",
+    "ssh-agent",
     "putty",
+    "puttygen",
+    "plink",
+    "mobaxterm",
+    "docker-desktop",
+    "docker",
     "winscp",
     "sftp",
     "gpg",
@@ -163,7 +256,6 @@ const EXACT_SENSITIVE_TERMINAL: &[&str] = &[
     "az",
     "gcloud",
     "kubectl",
-    "docker-desktop",
     "pageant",
     "scp",
     "openssl",
@@ -172,16 +264,21 @@ const EXACT_SENSITIVE_TERMINAL: &[&str] = &[
 
 const EXACT_VPN_CORPORATE: &[&str] = &[
     "vpn",
+    "vpnui",
     "openvpn",
     "wireguard",
     "cisco",
     "anyconnect",
     "forticlient",
     "globalprotect",
+    "pangpa",
     "tailscale",
+    "tailscale-ipn",
     "zerotier",
     "citrix",
+    "wfica32",
     "vmware",
+    "vmware-view",
     "nordvpn",
     "protonvpn",
     "mullvad",
@@ -191,6 +288,7 @@ const EXACT_VPN_CORPORATE: &[&str] = &[
 
 const EXACT_REMOTE_DESKTOP: &[&str] = &[
     "mstsc",
+    "msrdc",
     "rdp",
     "anydesk",
     "teamviewer",
@@ -206,6 +304,7 @@ const EXACT_REMOTE_DESKTOP: &[&str] = &[
 
 const EXACT_ADMIN_TOOL: &[&str] = &[
     "regedit",
+    "regedt32",
     "taskmgr",
     "mmc",
     "services",
@@ -223,7 +322,9 @@ const EXACT_ADMIN_TOOL: &[&str] = &[
     "netplwiz",
     "lusrmgr",
     "procexp",
+    "procexp64",
     "procmon",
+    "procmon64",
     "wireshark",
 ];
 
@@ -263,50 +364,82 @@ const SENSITIVE_PREFIXES: &[(&str, HardDenyCategory)] = &[
 pub struct HardDenyList;
 
 impl HardDenyList {
-    /// Classifica uma chave já normalizada em uma categoria bloqueada, se houver.
-    #[must_use]
-    pub fn classify(normalized_key: &str) -> Option<HardDenyCategory> {
-        if EXACT_BROWSER.contains(&normalized_key) {
+    fn classify_exact(token: &str) -> Option<HardDenyCategory> {
+        if EXACT_BROWSER.contains(&token) {
             return Some(HardDenyCategory::Browser);
         }
-        if EXACT_EMAIL.contains(&normalized_key) {
+        if EXACT_EMAIL.contains(&token) {
             return Some(HardDenyCategory::Email);
         }
-        if EXACT_MESSAGING.contains(&normalized_key) {
+        if EXACT_MESSAGING.contains(&token) {
             return Some(HardDenyCategory::Messaging);
         }
-        if EXACT_PASSWORD_MANAGER.contains(&normalized_key) {
+        if EXACT_PASSWORD_MANAGER.contains(&token) {
             return Some(HardDenyCategory::PasswordManager);
         }
-        if EXACT_FINANCE.contains(&normalized_key) {
+        if EXACT_FINANCE.contains(&token) {
             return Some(HardDenyCategory::Finance);
         }
-        if EXACT_SENSITIVE_TERMINAL.contains(&normalized_key) {
+        if EXACT_SENSITIVE_TERMINAL.contains(&token) {
             return Some(HardDenyCategory::SensitiveTerminal);
         }
-        if EXACT_VPN_CORPORATE.contains(&normalized_key) {
+        if EXACT_VPN_CORPORATE.contains(&token) {
             return Some(HardDenyCategory::VpnCorporate);
         }
-        if EXACT_REMOTE_DESKTOP.contains(&normalized_key) {
+        if EXACT_REMOTE_DESKTOP.contains(&token) {
             return Some(HardDenyCategory::RemoteDesktop);
         }
-        if EXACT_ADMIN_TOOL.contains(&normalized_key) {
+        if EXACT_ADMIN_TOOL.contains(&token) {
             return Some(HardDenyCategory::AdminTool);
+        }
+        None
+    }
+
+    /// Classifica uma chave (bruta ou normalizada) em uma categoria bloqueada, se houver.
+    ///
+    /// Aplica folding ASCII de diacríticos latinos e compara o nome completo,
+    /// a forma hifenizada e cada segmento separado por espaço, `-`, `_` ou `.`.
+    #[must_use]
+    pub fn classify(key: &str) -> Option<HardDenyCategory> {
+        let folded = fold_for_hard_deny(key);
+        if folded.is_empty() {
+            return None;
+        }
+
+        if let Some(category) = Self::classify_exact(&folded) {
+            return Some(category);
         }
 
         for (prefix, category) in SENSITIVE_PREFIXES {
-            if normalized_key.starts_with(prefix) {
+            if folded.starts_with(prefix) {
                 return Some(*category);
+            }
+        }
+
+        let hyphenated: String = folded
+            .chars()
+            .map(|c| match c {
+                ' ' | '_' | '.' => '-',
+                other => other,
+            })
+            .collect();
+        if let Some(category) = Self::classify_exact(&hyphenated) {
+            return Some(category);
+        }
+
+        for segment in folded.split([' ', '-', '_', '.']).filter(|s| !s.is_empty()) {
+            if let Some(category) = Self::classify_exact(segment) {
+                return Some(category);
             }
         }
 
         None
     }
 
-    /// Indica se uma chave já normalizada pertence à lista de exclusões rígidas.
+    /// Indica se uma chave (bruta ou normalizada) pertence à lista de exclusões rígidas.
     #[must_use]
-    pub fn is_denied(normalized_key: &str) -> bool {
-        Self::classify(normalized_key).is_some()
+    pub fn is_denied(key: &str) -> bool {
+        Self::classify(key).is_some()
     }
 }
 
@@ -361,19 +494,23 @@ impl PolicyConfig {
         canonical.push_str("v=");
         canonical.push_str(&schema_version.to_string());
         canonical.push_str(";p=");
+        canonical.push_str(&policy_version.len().to_string());
+        canonical.push(':');
         canonical.push_str(policy_version);
         canonical.push_str(";k=");
-        for (i, key) in allowed_app_keys.iter().enumerate() {
-            if i > 0 {
-                canonical.push(',');
-            }
-            canonical.push_str(key);
+        for k in allowed_app_keys {
+            canonical.push_str(&format!("{}:{};", k.len(), k));
         }
         sha256_hex(canonical.as_bytes())
     }
 
-    /// Verifica a integridade criptográfica da configuração.
+    /// Verifica versão e integridade criptográfica da configuração.
     pub fn verify_integrity(&self) -> Result<(), DomainError> {
+        if self.schema_version != SCHEMA_VERSION || self.policy_version != POLICY_VERSION {
+            return Err(DomainError::policy_unavailable(
+                "versão de política ou schema incompatível",
+            ));
+        }
         let expected = Self::compute_checksum(
             &self.policy_version,
             self.schema_version,
@@ -498,7 +635,12 @@ pub fn evaluate_policy(
     PolicyDecision::Allow { app_id }
 }
 
-/// Implementação padrão thread-safe de [`PolicyEngine`].
+/// Avaliador puro de [`PolicyEngine`] para testes e composição.
+///
+/// **Aviso:** esta implementação **não** valida snapshot obsoleto contra o
+/// estado autoritativo de sessão nem combina `os_flags` do ciclo de vida do SO;
+/// portanto, **não pode ser usada diretamente como gate de produção** sem
+/// [`crate::consent::ConsentManager`].
 pub struct DefaultPolicyEngine {
     config: Mutex<PolicyConfig>,
 }

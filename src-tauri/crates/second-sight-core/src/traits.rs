@@ -9,8 +9,9 @@ use uuid::Uuid;
 use crate::domain::{
     ActivityInterval, AllowedDurationMinutes, AutomationPlan, ConsentMode, ConsentPreview,
     DeleteReport, DeleteScope, DoctorReport, ExportFormat, ExportPreview, ExportReceipt,
-    FeedbackVerdict, MinimumActivityEvent, OpaqueAppId, Opportunity, OsLifecycleEvent, OsState,
-    SessionAggregate, SessionSnapshot, ShortcutItem, StopReason, TrialRecord, TrialSummary,
+    ExportSelection, FeedbackVerdict, MinimumActivityEvent, OpaqueAppId, Opportunity,
+    OsLifecycleEvent, OsState, SessionAggregate, SessionSnapshot, ShortcutItem, StopReason,
+    TrialRecord, TrialSummary,
 };
 use crate::error::DomainError;
 use crate::policy::PolicyDecision;
@@ -109,6 +110,7 @@ pub trait TrialService: Send + Sync {
         baseline_ms: u64,
         alternative_ms: u64,
         comparable: bool,
+        declared_weekly_frequency: Option<u32>,
     ) -> Result<(TrialRecord, TrialSummary), DomainError>;
 }
 
@@ -136,8 +138,9 @@ pub trait ReportService: Send + Sync {
 pub trait ExportService: Send + Sync {
     fn preview(
         &self,
-        session_ids: &[Uuid],
+        selection: ExportSelection,
         format: ExportFormat,
+        destination: &str,
     ) -> Result<ExportPreview, DomainError>;
 
     fn confirm(&self, preview_id: Uuid, request_id: Uuid) -> Result<ExportReceipt, DomainError>;

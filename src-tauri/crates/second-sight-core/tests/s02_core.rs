@@ -11,12 +11,13 @@ use std::thread;
 
 use second_sight_core::{
     normalize_app_key, sha256_hex, ActivityState, AllowedDurationMinutes, ConsentManager,
-    ConsentMode, ConsentService, DefaultPolicyEngine, DomainError, ErrorCode, FakeClock,
-    HardDenyCategory, HardDenyList, MinimumActivityEvent, MonotonicClock, ObservationQuality,
-    OpaqueAppId, Opportunity, OpportunityConfidence, OpportunityEvidence, OpportunityStatus,
-    OsFlags, OsLifecycleEvent, OsState, PolicyConfig, PolicyDecision, PolicyEngine,
-    SessionSnapshot, SessionState, StopReason, DEFAULT_PREVIEW_TTL_MS, POLICY_VERSION,
-    SCHEMA_VERSION,
+    ConsentMode, ConsentService, DefaultPolicyEngine, DomainError, ErrorCode, ExportFormat,
+    ExportPreview, ExportReceipt, ExportSelection, ExportService, FakeClock, HardDenyCategory,
+    HardDenyList, MinimumActivityEvent, MonotonicClock, ObservationQuality, OpaqueAppId,
+    Opportunity, OpportunityConfidence, OpportunityEvidence, OpportunityStatus, OsFlags,
+    OsLifecycleEvent, OsState, PolicyConfig, PolicyDecision, PolicyEngine, SessionSnapshot,
+    SessionState, StopReason, TrialRecord, TrialService, TrialSummary, DEFAULT_PREVIEW_TTL_MS,
+    MAX_IDEMPOTENCY_ENTRIES, POLICY_VERSION, SCHEMA_VERSION,
 };
 use uuid::Uuid;
 
@@ -31,8 +32,8 @@ fn default_policy() -> PolicyConfig {
     PolicyConfig::new(default_allowed_keys())
 }
 
-fn start_active_session(
-    mgr: &ConsentManager<FakeClock>,
+fn start_active_session<C: MonotonicClock>(
+    mgr: &ConsentManager<C>,
     apps: Vec<&str>,
     duration: AllowedDurationMinutes,
 ) -> SessionSnapshot {
@@ -502,18 +503,108 @@ fn ac28_hard_deny_blocks_all_nine_categories_even_when_allowlisted() {
     }
 
     // Apps benignos NÃO são bloqueados pela HardDenyList.
-    for benign in [
-        "editor",
-        "explorer",
-        "terminal_fixture",
-        "code",
-        "notepad",
-        "windowsterminal",
-    ] {
+    for benign in ["editor", "explorer", "terminal_fixture", "code", "notepad"] {
         assert!(
             !HardDenyList::is_denied(benign),
             "{benign} não deve ser bloqueado"
         );
+    }
+}
+
+#[test]
+fn b3_strict_hard_deny_and_normalization_cases() {
+    let denied_cases: &[(&str, HardDenyCategory)] = &[
+        // Terminal/SSH (decisão estrita §3.1)
+        ("powershell", HardDenyCategory::SensitiveTerminal),
+        ("pwsh", HardDenyCategory::SensitiveTerminal),
+        ("cmd", HardDenyCategory::SensitiveTerminal),
+        ("wsl", HardDenyCategory::SensitiveTerminal),
+        ("bash", HardDenyCategory::SensitiveTerminal),
+        ("git-bash", HardDenyCategory::SensitiveTerminal),
+        ("wt", HardDenyCategory::SensitiveTerminal),
+        ("windowsterminal", HardDenyCategory::SensitiveTerminal),
+        ("conhost", HardDenyCategory::SensitiveTerminal),
+        ("ssh-agent", HardDenyCategory::SensitiveTerminal),
+        ("puttygen", HardDenyCategory::SensitiveTerminal),
+        ("plink", HardDenyCategory::SensitiveTerminal),
+        ("mobaxterm", HardDenyCategory::SensitiveTerminal),
+        ("Docker Desktop.exe", HardDenyCategory::SensitiveTerminal),
+        // VPN/corporativo
+        ("vpnui", HardDenyCategory::VpnCorporate),
+        ("PanGPA", HardDenyCategory::VpnCorporate),
+        ("tailscale-ipn", HardDenyCategory::VpnCorporate),
+        ("vmware-view", HardDenyCategory::VpnCorporate),
+        ("wfica32", HardDenyCategory::VpnCorporate),
+        // Administração
+        ("procexp64", HardDenyCategory::AdminTool),
+        ("procmon64", HardDenyCategory::AdminTool),
+        ("regedt32", HardDenyCategory::AdminTool),
+        // RDP
+        ("msrdc", HardDenyCategory::RemoteDesktop),
+        // Navegador
+        ("iexplore", HardDenyCategory::Browser),
+        ("opera_gx", HardDenyCategory::Browser),
+        // Mensageria
+        ("msteams", HardDenyCategory::Messaging),
+        ("WhatsApp.Root.exe", HardDenyCategory::Messaging),
+        // Banco/Finanças com diacríticos e múltiplos segmentos
+        ("Itaú.exe", HardDenyCategory::Finance),
+        ("Banco do Brasil.exe", HardDenyCategory::Finance),
+    ];
+
+    for (raw, expected) in denied_cases {
+        assert_eq!(
+            HardDenyList::classify(raw),
+            Some(*expected),
+            "esperava {expected:?} para {raw}"
+        );
+        assert!(HardDenyList::is_denied(raw), "{raw} deve ser negado");
+
+        let fresh = ConsentManager::new(FakeClock::new(0), default_policy());
+        let err = fresh
+            .request_session(
+                Uuid::new_v4(),
+                ConsentMode::Metadata,
+                vec![(*raw).to_owned()],
+                AllowedDurationMinutes::M15,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::DeniedScope, "erro esperado para {raw}");
+    }
+
+    // Entradas ambíguas, residuais ou não-ASCII rejeitadas por normalize_app_key.
+    for invalid in [
+        "chrome.exe.exe",
+        "chrome.",
+        "chrome.exe.",
+        "C:chrome.exe",
+        "chrome.exe:x",
+        "chrome\u{200B}",
+        "chrome\u{202E}",
+        "\u{0441}hrome", // 'с' cirílico
+        "Itaú.exe",
+    ] {
+        assert_eq!(
+            normalize_app_key(invalid),
+            None,
+            "normalize_app_key deveria rejeitar {invalid:?}"
+        );
+        let fresh = ConsentManager::new(FakeClock::new(0), default_policy());
+        let err = fresh
+            .request_session(
+                Uuid::new_v4(),
+                ConsentMode::Metadata,
+                vec![invalid.to_owned()],
+                AllowedDurationMinutes::M15,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::DeniedScope);
+    }
+
+    // Benignos continuam permitidos.
+    for benign in ["editor", "explorer", "terminal_fixture", "code", "notepad"] {
+        assert!(!HardDenyList::is_denied(benign));
+        assert_eq!(normalize_app_key(benign), Some(benign.to_owned()));
     }
 }
 
@@ -724,41 +815,780 @@ fn domain_dtos_round_trip_json() {
 }
 
 #[test]
-fn static_scan_core_src_has_no_forbidden_apis() {
-    let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let forbidden = [
-        "std::net",
-        "std::process::Command",
-        "std::fs",
-        "reqwest",
-        "tokio::net",
-        "windows::",
-    ];
+fn b1_can_observe_denies_stale_snapshot_after_all_state_changes() {
+    // 1. stop
+    {
+        let mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+        let confirm_snap = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M30);
+        let sid = confirm_snap.session_id.unwrap();
+        mgr.stop(Uuid::new_v4(), sid, StopReason::UserStopped)
+            .unwrap();
+        assert!(matches!(
+            mgr.can_observe(
+                &confirm_snap,
+                "editor",
+                ConsentMode::Metadata,
+                OsState::Active,
+                10
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+    }
+    // 2. pause
+    {
+        let mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+        let confirm_snap = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M30);
+        let sid = confirm_snap.session_id.unwrap();
+        mgr.pause(Uuid::new_v4(), sid).unwrap();
+        assert!(matches!(
+            mgr.can_observe(
+                &confirm_snap,
+                "editor",
+                ConsentMode::Metadata,
+                OsState::Active,
+                10
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+    }
+    // 3. lock + unlock
+    {
+        let mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+        let confirm_snap = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M30);
+        let _ = mgr.handle_os_event(OsLifecycleEvent::SessionLock);
+        let _ = mgr.handle_os_event(OsLifecycleEvent::SessionUnlock);
+        assert!(matches!(
+            mgr.can_observe(
+                &confirm_snap,
+                "editor",
+                ConsentMode::Metadata,
+                OsState::Active,
+                10
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+    }
+    // 4. suspend
+    {
+        let mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+        let confirm_snap = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M30);
+        let _ = mgr.handle_os_event(OsLifecycleEvent::SystemSuspend);
+        assert!(matches!(
+            mgr.can_observe(
+                &confirm_snap,
+                "editor",
+                ConsentMode::Metadata,
+                OsState::Active,
+                10
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+    }
+    // 5. indicator
+    {
+        let mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+        let confirm_snap = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M30);
+        let _ = mgr.handle_os_event(OsLifecycleEvent::IndicatorFailed);
+        assert!(matches!(
+            mgr.can_observe(
+                &confirm_snap,
+                "editor",
+                ConsentMode::Metadata,
+                OsState::Active,
+                10
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+    }
+    // 6. scope change
+    {
+        let mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+        let confirm_snap = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M30);
+        let mut new_keys = default_allowed_keys();
+        new_keys.insert("notepad".to_owned());
+        mgr.update_policy(PolicyConfig::new(new_keys)).unwrap();
+        assert!(matches!(
+            mgr.can_observe(
+                &confirm_snap,
+                "editor",
+                ConsentMode::Metadata,
+                OsState::Active,
+                10
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+    }
+    // Snapshot forjado com app extra não pode driblar o allowed_app_ids interno.
+    {
+        let mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+        let confirm_snap = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M30);
+        let mut forged = confirm_snap.clone();
+        forged
+            .allowed_app_ids
+            .insert(OpaqueAppId::from_normalized_key("explorer"));
+        assert_eq!(
+            mgr.can_observe(
+                &forged,
+                "explorer",
+                ConsentMode::Metadata,
+                OsState::Active,
+                10
+            ),
+            PolicyDecision::Deny {
+                reason: ErrorCode::DeniedScope
+            }
+        );
+    }
+    // Relógio interno adiantado vence now_ms passado pelo chamador.
+    {
+        let clock = Arc::new(FakeClock::new(0));
+        let mgr = ConsentManager::new(SharedFakeClock(Arc::clone(&clock)), default_policy());
+        let confirm_snap = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M15);
+        clock.advance_ms(AllowedDurationMinutes::M15.as_ms());
+        assert_eq!(
+            mgr.can_observe(
+                &confirm_snap,
+                "editor",
+                ConsentMode::Metadata,
+                OsState::Active,
+                5
+            ),
+            PolicyDecision::Deny {
+                reason: ErrorCode::SessionExpired
+            }
+        );
+    }
+    // os_state mais restritivo vindo do chamador é respeitado.
+    {
+        let mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+        let confirm_snap = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M30);
+        assert_eq!(
+            mgr.can_observe(
+                &confirm_snap,
+                "editor",
+                ConsentMode::Metadata,
+                OsState::Unavailable,
+                10
+            ),
+            PolicyDecision::Deny {
+                reason: ErrorCode::PolicyUnavailable
+            }
+        );
+        assert_eq!(
+            mgr.can_observe(
+                &confirm_snap,
+                "editor",
+                ConsentMode::Metadata,
+                OsState::Locked,
+                10
+            ),
+            PolicyDecision::Deny {
+                reason: ErrorCode::Locked
+            }
+        );
+    }
+}
 
-    let mut scanned = 0usize;
-    for entry in fs::read_dir(&src_dir).expect("ler diretório src/") {
+#[test]
+fn b2_idempotency_replay_checks_state_params_and_fifo_limit() {
+    // Replay após stop, lock, suspend, indicator e expiração deve retornar o erro real.
+    let clock = Arc::new(FakeClock::new(0));
+    let mgr = ConsentManager::new(SharedFakeClock(Arc::clone(&clock)), default_policy());
+
+    let req_id = Uuid::new_v4();
+    let p = mgr
+        .request_session(
+            req_id,
+            ConsentMode::Metadata,
+            vec!["editor".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap();
+    // Parâmetros divergentes no mesmo request_id.
+    assert_eq!(
+        mgr.request_session(
+            req_id,
+            ConsentMode::Metadata,
+            vec!["explorer".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::InvalidInput
+    );
+
+    let confirm_id = Uuid::new_v4();
+    let s = mgr.confirm(confirm_id, p.preview_id).unwrap();
+    let sid = s.session_id.unwrap();
+    // confirm com preview divergente.
+    assert_eq!(
+        mgr.confirm(confirm_id, Uuid::new_v4()).unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+    // Replay de request_session após confirmação não está mais ConsentPending.
+    assert_eq!(
+        mgr.request_session(
+            req_id,
+            ConsentMode::Metadata,
+            vec!["editor".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::ConsentRequired
+    );
+
+    let pause_id = Uuid::new_v4();
+    mgr.pause(pause_id, sid).unwrap();
+    assert_eq!(
+        mgr.pause(pause_id, Uuid::new_v4()).unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+
+    let resume_id = Uuid::new_v4();
+    mgr.resume(resume_id, sid).unwrap();
+    assert_eq!(
+        mgr.resume(resume_id, Uuid::new_v4()).unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+
+    // Após stop: confirm e resume não devolvem snapshot ativo do cache.
+    let stop_id = Uuid::new_v4();
+    mgr.stop(stop_id, sid, StopReason::UserStopped).unwrap();
+    assert_eq!(
+        mgr.stop(stop_id, sid, StopReason::Expired)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
+    assert_eq!(
+        mgr.confirm(confirm_id, p.preview_id).unwrap_err().code,
+        ErrorCode::ConsentRequired
+    );
+    assert_eq!(
+        mgr.resume(resume_id, sid).unwrap_err().code,
+        ErrorCode::ConsentRequired
+    );
+
+    // Após lock.
+    let lock_mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+    let lp = lock_mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap();
+    let lc_id = Uuid::new_v4();
+    let ls = lock_mgr.confirm(lc_id, lp.preview_id).unwrap();
+    let _ = lock_mgr.handle_os_event(OsLifecycleEvent::SessionLock);
+    assert_eq!(
+        lock_mgr.confirm(lc_id, lp.preview_id).unwrap_err().code,
+        ErrorCode::Locked
+    );
+    let _ = ls;
+
+    // Após suspend.
+    let sus_mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+    let sr_id = Uuid::new_v4();
+    let _ = sus_mgr
+        .request_session(
+            sr_id,
+            ConsentMode::Metadata,
+            vec!["editor".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap();
+    let _ = sus_mgr.handle_os_event(OsLifecycleEvent::SystemSuspend);
+    assert_eq!(
+        sus_mgr
+            .request_session(
+                sr_id,
+                ConsentMode::Metadata,
+                vec!["editor".into()],
+                AllowedDurationMinutes::M15,
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::Locked
+    );
+
+    // Após indicator failure.
+    let ind_mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+    let ip = ind_mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap();
+    let ic_id = Uuid::new_v4();
+    ind_mgr.confirm(ic_id, ip.preview_id).unwrap();
+    let _ = ind_mgr.handle_os_event(OsLifecycleEvent::IndicatorFailed);
+    assert_eq!(
+        ind_mgr.confirm(ic_id, ip.preview_id).unwrap_err().code,
+        ErrorCode::PolicyUnavailable
+    );
+
+    // Após expiração.
+    let exp_clock = Arc::new(FakeClock::new(0));
+    let exp_mgr = ConsentManager::new(SharedFakeClock(Arc::clone(&exp_clock)), default_policy());
+    let er_id = Uuid::new_v4();
+    let ep = exp_mgr
+        .request_session(
+            er_id,
+            ConsentMode::Metadata,
+            vec!["editor".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap();
+    exp_clock.advance_ms(DEFAULT_PREVIEW_TTL_MS);
+    assert_eq!(
+        exp_mgr
+            .request_session(
+                er_id,
+                ConsentMode::Metadata,
+                vec!["editor".into()],
+                AllowedDurationMinutes::M15,
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::SessionExpired
+    );
+    let _ = ep;
+
+    // Poda FIFO acima de MAX_IDEMPOTENCY_ENTRIES (64).
+    let fifo_mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+    let first_id = Uuid::new_v4();
+    fifo_mgr
+        .request_session(
+            first_id,
+            ConsentMode::Metadata,
+            vec!["editor".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap();
+    for _ in 0..MAX_IDEMPOTENCY_ENTRIES {
+        fifo_mgr
+            .request_session(
+                Uuid::new_v4(),
+                ConsentMode::Metadata,
+                vec!["editor".into()],
+                AllowedDurationMinutes::M15,
+            )
+            .unwrap();
+    }
+    // `first_id` foi removido pela poda FIFO; reutilizá-lo com outros parâmetros NÃO
+    // gera mais colisão de cache.
+    let new_preview = fifo_mgr
+        .request_session(
+            first_id,
+            ConsentMode::Metadata,
+            vec!["explorer".into()],
+            AllowedDurationMinutes::M30,
+        )
+        .expect("first_id já deve ter sido podado pelo FIFO");
+    assert_eq!(new_preview.duration, AllowedDurationMinutes::M30);
+}
+
+#[test]
+fn b4_session_reconnect_clears_only_disconnected_without_auto_resume() {
+    // SessionDisconnect -> SessionReconnect permite reset + novo request.
+    let mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+    let _ = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M30);
+    let s1 = mgr.handle_os_event(OsLifecycleEvent::SessionDisconnect);
+    assert_eq!(s1.state, SessionState::SafeOff);
+    assert!(s1.os_flags.disconnected);
+
+    let s2 = mgr.handle_os_event(OsLifecycleEvent::SessionReconnect);
+    assert_eq!(s2.state, SessionState::SafeOff);
+    assert!(!s2.os_flags.disconnected);
+    assert_eq!(mgr.effective_os_state(), OsState::Active);
+    assert_eq!(
+        mgr.reset_safe_off_to_off().unwrap().state,
+        SessionState::Off
+    );
+    let p = mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap();
+    assert_eq!(mgr.snapshot().state, SessionState::ConsentPending);
+    let _ = p;
+
+    // SessionLock + SessionDisconnect -> SessionReconnect mantém locked = true.
+    let mgr2 = ConsentManager::new(FakeClock::new(0), default_policy());
+    let _ = start_active_session(&mgr2, vec!["editor"], AllowedDurationMinutes::M30);
+    let _ = mgr2.handle_os_event(OsLifecycleEvent::SessionLock);
+    let _ = mgr2.handle_os_event(OsLifecycleEvent::SessionDisconnect);
+    let after_reconnect = mgr2.handle_os_event(OsLifecycleEvent::SessionReconnect);
+    assert!(!after_reconnect.os_flags.disconnected);
+    assert!(after_reconnect.os_flags.locked);
+    assert_eq!(after_reconnect.state, SessionState::SafeOff);
+    assert_eq!(mgr2.effective_os_state(), OsState::Locked);
+}
+
+#[test]
+fn obs1_poisoned_mutex_fails_closed() {
+    struct PanickingClock(bool);
+    impl MonotonicClock for PanickingClock {
+        fn now_ms(&self) -> u64 {
+            if self.0 {
+                panic!("falha simulada para envenenar mutex");
+            }
+            0
+        }
+    }
+
+    let mgr = ConsentManager::new(PanickingClock(true), default_policy());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = mgr.request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".into()],
+            AllowedDurationMinutes::M15,
+        );
+    }));
+    assert!(result.is_err(), "esperava panic controlado");
+
+    let snap = mgr.snapshot();
+    assert_eq!(snap.state, SessionState::SafeOff);
+    assert!(!snap.os_flags.indicator_healthy);
+    assert_eq!(snap.stop_reason, Some(StopReason::PolicyFailure));
+    assert!(!mgr.is_policy_healthy());
+    assert!(mgr.tick_expiration().is_none());
+    assert_eq!(
+        mgr.can_observe(&snap, "editor", ConsentMode::Metadata, OsState::Active, 10),
+        PolicyDecision::Deny {
+            reason: ErrorCode::PolicyUnavailable
+        }
+    );
+}
+
+#[test]
+fn obs2_and_obs3_policy_checksum_collision_free_and_version_check() {
+    let set_a: BTreeSet<String> = ["a,b"].into_iter().map(str::to_owned).collect();
+    let set_b: BTreeSet<String> = ["a", "b"].into_iter().map(str::to_owned).collect();
+    let cfg_a = PolicyConfig::new(set_a);
+    let cfg_b = PolicyConfig::new(set_b);
+    assert_ne!(cfg_a.scope_hash(), cfg_b.scope_hash());
+    assert_ne!(cfg_a.integrity_sha256, cfg_b.integrity_sha256);
+
+    let bad_schema = PolicyConfig::new_versioned(POLICY_VERSION, 999, default_allowed_keys());
+    assert_eq!(
+        bad_schema.verify_integrity().unwrap_err().code,
+        ErrorCode::PolicyUnavailable
+    );
+
+    let bad_policy = PolicyConfig::new_versioned("0.0.1", SCHEMA_VERSION, default_allowed_keys());
+    assert_eq!(
+        bad_policy.verify_integrity().unwrap_err().code,
+        ErrorCode::PolicyUnavailable
+    );
+}
+
+#[test]
+fn obs4_request_session_rejects_benign_app_outside_policy() {
+    let mgr = ConsentManager::new(FakeClock::new(0), default_policy());
+    let err = mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["notepad".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::DeniedScope);
+}
+
+#[test]
+fn obs6_and_obs7_preserve_end_metadata_clear_pending_and_expire_pending() {
+    let clock = Arc::new(FakeClock::new(500));
+    let mgr = ConsentManager::new(SharedFakeClock(Arc::clone(&clock)), default_policy());
+    let active = start_active_session(&mgr, vec!["editor"], AllowedDurationMinutes::M30);
+    let sid = active.session_id.unwrap();
+
+    clock.advance_ms(200);
+    let stopped = mgr
+        .stop(Uuid::new_v4(), sid, StopReason::UserStopped)
+        .unwrap();
+    assert_eq!(stopped.ended_at_ms, Some(700));
+    assert_eq!(stopped.stop_reason, Some(StopReason::UserStopped));
+
+    // Eventos subsequentes não sobrescrevem ended_at_ms/stop_reason da sessão encerrada.
+    clock.advance_ms(300);
+    let after_ind = mgr.handle_os_event(OsLifecycleEvent::IndicatorFailed);
+    assert_eq!(after_ind.state, SessionState::SafeOff);
+    assert_eq!(after_ind.ended_at_ms, Some(700));
+    assert_eq!(after_ind.stop_reason, Some(StopReason::UserStopped));
+
+    let _ = mgr.handle_os_event(OsLifecycleEvent::IndicatorRecovered);
+    mgr.reset_safe_off_to_off().unwrap();
+
+    // Ao entrar em ConsentPending, limpa campos da sessão anterior.
+    let _preview = mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".into()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap();
+    let pending = mgr.snapshot();
+    assert_eq!(pending.state, SessionState::ConsentPending);
+    assert!(pending.session_id.is_none());
+    assert!(pending.consent_id.is_none());
+    assert!(pending.started_at_ms.is_none());
+    assert_eq!(pending.expires_at_ms, 0);
+    assert!(pending.ended_at_ms.is_none());
+    assert!(pending.stop_reason.is_none());
+
+    // tick_expiration() expira ConsentPending vencido para Off(Expired).
+    assert!(mgr.tick_expiration().is_none());
+    clock.advance_ms(DEFAULT_PREVIEW_TTL_MS);
+    let expired = mgr
+        .tick_expiration()
+        .expect("preview vencido deve expirar em tick_expiration");
+    assert_eq!(expired.state, SessionState::Off);
+    assert_eq!(expired.stop_reason, Some(StopReason::Expired));
+}
+
+#[test]
+fn obs8_export_selection_and_s06_trait_signatures() {
+    let sel_sessions = ExportSelection::Sessions(vec![Uuid::new_v4()]);
+    let sel_plans = ExportSelection::Plans(vec![Uuid::new_v4()]);
+    let sel_range = ExportSelection::ReportRange {
+        from_utc: "2026-12-01T00:00:00Z".to_owned(),
+        to_utc: "2026-12-25T00:00:00Z".to_owned(),
+    };
+    for sel in [sel_sessions, sel_plans, sel_range] {
+        let json = serde_json::to_string(&sel).unwrap();
+        let decoded: ExportSelection = serde_json::from_str(&json).unwrap();
+        assert_eq!(sel, decoded);
+    }
+
+    struct DummyExport;
+    impl ExportService for DummyExport {
+        fn preview(
+            &self,
+            _selection: ExportSelection,
+            format: ExportFormat,
+            _destination: &str,
+        ) -> Result<ExportPreview, DomainError> {
+            Ok(ExportPreview {
+                preview_id: Uuid::new_v4(),
+                format,
+                payload_minimal: String::new(),
+                payload_hash_sha256: sha256_hex(b""),
+                record_count: 0,
+            })
+        }
+        fn confirm(
+            &self,
+            _preview_id: Uuid,
+            _request_id: Uuid,
+        ) -> Result<ExportReceipt, DomainError> {
+            Err(DomainError::unsupported("dummy"))
+        }
+    }
+
+    struct DummyTrial;
+    impl TrialService for DummyTrial {
+        fn record(
+            &self,
+            task_id: Uuid,
+            opportunity_id: Option<Uuid>,
+            baseline_ms: u64,
+            alternative_ms: u64,
+            comparable: bool,
+            _declared_weekly_frequency: Option<u32>,
+        ) -> Result<(TrialRecord, TrialSummary), DomainError> {
+            Ok((
+                TrialRecord {
+                    id: Uuid::new_v4(),
+                    task_id,
+                    opportunity_id,
+                    baseline_ms,
+                    alternative_ms,
+                    comparable,
+                    result: "ok".to_owned(),
+                    created_at: "2026-12-25T00:00:00Z".to_owned(),
+                },
+                TrialSummary {
+                    task_id,
+                    sample_count: 1,
+                    median_diff_ms: Some(0),
+                    total_measured_gain_ms: 0,
+                    potential_gain_ms: None,
+                    comparable_only: comparable,
+                },
+            ))
+        }
+    }
+
+    let _exp: &dyn ExportService = &DummyExport;
+    let _tri: &dyn TrialService = &DummyTrial;
+}
+
+const FORBIDDEN_CORE_TOKENS: &[&str] = &[
+    "std::net",
+    "std::fs",
+    "std::process",
+    "std::{",
+    "::net::",
+    "::fs::",
+    "::process::",
+    "Command::",
+    "windows::",
+    "reqwest",
+    "tokio::net",
+];
+
+fn extract_non_test_code(content: &str) -> String {
+    let normalized = content.replace("\r\n", "\n");
+    let Some(start) = normalized.find("#[cfg(test)]") else {
+        return normalized;
+    };
+    let rest = &normalized[start..];
+    let Some(mod_pos) = rest.find("mod tests") else {
+        return normalized;
+    };
+    let Some(open_rel) = rest[mod_pos..].find('{') else {
+        return normalized;
+    };
+    let body_start = start + mod_pos + open_rel;
+    let bytes = normalized.as_bytes();
+    let mut depth = 0usize;
+    let mut i = body_start;
+    let mut in_string = false;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_block_comment {
+            if b == b'*' && next == Some(b'/') {
+                in_block_comment = false;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_string {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && next == Some(b'/') {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'/' && next == Some(b'*') {
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            i += 1;
+            continue;
+        }
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                let mut out = String::with_capacity(start + normalized.len() - (i + 1));
+                out.push_str(&normalized[..start]);
+                out.push_str(&normalized[i + 1..]);
+                return out;
+            }
+        }
+        i += 1;
+    }
+    normalized
+}
+
+fn find_forbidden_tokens(source: &str) -> Vec<&'static str> {
+    FORBIDDEN_CORE_TOKENS
+        .iter()
+        .copied()
+        .filter(|token| source.contains(token))
+        .collect()
+}
+
+fn scan_core_src_recursive(dir: &Path, scanned: &mut usize) {
+    for entry in fs::read_dir(dir).expect("ler diretório src/") {
         let entry = entry.expect("entrada válida");
         let path = entry.path();
+        if path.is_dir() {
+            scan_core_src_recursive(&path, scanned);
+            continue;
+        }
         if path.extension().and_then(|e| e.to_str()) != Some("rs") {
             continue;
         }
-        scanned += 1;
+        *scanned += 1;
         let content = fs::read_to_string(&path).expect("ler arquivo .rs");
         let normalized = content.replace("\r\n", "\n");
-        let prod_code = normalized
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or(&normalized);
-
-        for token in forbidden {
+        if let Some(pos) = normalized.find("#[cfg(test)]") {
+            let after = extract_non_test_code(&normalized[pos..]);
             assert!(
-                !prod_code.contains(token),
-                "token proibido `{token}` encontrado em {}",
+                after.trim().is_empty(),
+                "código inesperado após bloco `mod tests` em {}",
                 path.display()
             );
         }
+        let prod_code = extract_non_test_code(&normalized);
+        let hits = find_forbidden_tokens(&prod_code);
+        assert!(
+            hits.is_empty(),
+            "tokens proibidos {hits:?} encontrados em {}",
+            path.display()
+        );
     }
-    assert!(scanned >= 6, "esperava ao menos 6 arquivos .rs em src/");
+}
+
+#[test]
+fn static_scan_core_src_has_no_forbidden_apis() {
+    let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut scanned = 0usize;
+    scan_core_src_recursive(&src_dir, &mut scanned);
+    assert!(scanned >= 7, "esperava ao menos 7 arquivos .rs em src/");
+}
+
+#[test]
+fn obs5_static_scanner_mutation_detects_grouped_std_imports() {
+    let mutated = "pub fn x() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() {}\n}\nuse std::{net::TcpStream, fs, process};\n";
+    let outside = extract_non_test_code(mutated);
+    let hits = find_forbidden_tokens(&outside);
+    assert!(
+        hits.contains(&"std::{"),
+        "scanner deve detectar `use std::{{net::TcpStream, fs, process}};`, obteve {hits:?}"
+    );
+    let mutated_top = "use std::{net::TcpStream, fs, process};\npub fn x() {}\n";
+    let hits_top = find_forbidden_tokens(&extract_non_test_code(mutated_top));
+    assert!(hits_top.contains(&"std::{"));
 }
 
 /// Helper para compartilhar `FakeClock` entre o teste e o `ConsentManager`.
