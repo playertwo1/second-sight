@@ -10,10 +10,33 @@ interface ReportsPageProps {
   kpis: WeeklyReportKpisDto;
   exportPreview: ExportPreviewDto | null;
   exportReceipt: ExportReceiptDto | null;
+  defaultIncludePlans?: boolean;
   busyAction: boolean;
-  onGeneratePreview: (format: ExportFormat, includePlans: boolean) => Promise<void>;
+  onGeneratePreview: (
+    format: ExportFormat,
+    destination: string,
+    includePlans: boolean,
+  ) => Promise<void>;
   onConfirmExport: (previewId: string) => Promise<void>;
   onLoadDemo: () => void;
+}
+
+const DEFAULT_EXPORT_DESTINATION = "C:\\Users\\Public\\Documents\\second-sight-relatorio.md";
+
+function formatExtension(format: ExportFormat): string {
+  return format === "markdown" ? ".md" : `.${format}`;
+}
+
+function replaceDestinationExtension(current: string, format: ExportFormat): string {
+  const nextExt = formatExtension(format);
+  const trimmed = current.trim();
+  if (!trimmed) {
+    return `C:\\Users\\Public\\Documents\\second-sight-relatorio${nextExt}`;
+  }
+  if (/\.(md|markdown|json|csv)$/i.test(trimmed)) {
+    return trimmed.replace(/\.(md|markdown|json|csv)$/i, nextExt);
+  }
+  return `${trimmed}${nextExt}`;
 }
 
 function formatDurationMinutes(ms: number): string {
@@ -28,14 +51,21 @@ export function ReportsPage({
   kpis,
   exportPreview,
   exportReceipt,
+  defaultIncludePlans = false,
   busyAction,
   onGeneratePreview,
   onConfirmExport,
   onLoadDemo,
 }: ReportsPageProps) {
   const [format, setFormat] = useState<ExportFormat>("markdown");
-  const [includePlans, setIncludePlans] = useState(false);
+  const [includePlans, setIncludePlans] = useState(defaultIncludePlans);
+  const [destination, setDestination] = useState(DEFAULT_EXPORT_DESTINATION);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  const handleSelectFormat = (nextFormat: ExportFormat) => {
+    setFormat(nextFormat);
+    setDestination((prev) => replaceDestinationExtension(prev, nextFormat));
+  };
 
   const series = kpis.daily_series;
   const maxMs = Math.max(
@@ -204,43 +234,85 @@ export function ReportsPage({
           Exportação manual (preview obrigatório com SHA-256)
         </h2>
 
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          {(["markdown", "json", "csv"] as ExportFormat[]).map((fmt) => {
-            const active = format === fmt;
-            return (
-              <button
-                key={fmt}
-                type="button"
-                onClick={() => setFormat(fmt)}
-                className="font-mono-tabular rounded-lg px-3 py-1.5 text-xs uppercase"
-                style={{
-                  backgroundColor: active ? "var(--bg-surface-2)" : "transparent",
-                  color: active ? "var(--text-1)" : "var(--text-2)",
-                  border: active ? "1px solid var(--accent)" : "1px solid var(--border)",
-                }}
-              >
-                .{fmt === "markdown" ? "md" : fmt}
-              </button>
-            );
-          })}
+        <div className="mt-4 space-y-4">
+          <div role="radiogroup" aria-label="Conteúdo da exportação" className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!includePlans}
+              onClick={() => setIncludePlans(false)}
+              className="rounded-lg px-3 py-1.5 text-xs font-medium"
+              style={{
+                backgroundColor: !includePlans ? "var(--accent-soft)" : "var(--bg-surface-2)",
+                color: !includePlans ? "var(--text-1)" : "var(--text-2)",
+                border: !includePlans ? "1px solid var(--accent)" : "1px solid var(--border)",
+              }}
+            >
+              Relatório de sessões
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={includePlans}
+              onClick={() => setIncludePlans(true)}
+              className="rounded-lg px-3 py-1.5 text-xs font-medium"
+              style={{
+                backgroundColor: includePlans ? "var(--accent-soft)" : "var(--bg-surface-2)",
+                color: includePlans ? "var(--text-1)" : "var(--text-2)",
+                border: includePlans ? "1px solid var(--accent)" : "1px solid var(--border)",
+              }}
+            >
+              Planos revisáveis (.md)
+            </button>
+          </div>
 
-          <label className="flex items-center gap-2 text-xs" style={{ color: "var(--text-2)" }}>
+          <label className="block text-xs font-medium" style={{ color: "var(--text-2)" }}>
+            <span>Destino local do arquivo</span>
             <input
-              type="checkbox"
-              checked={includePlans}
-              onChange={(e) => setIncludePlans(e.target.checked)}
+              type="text"
+              value={destination}
+              onChange={(e) => setDestination(e.target.value)}
+              aria-label="Destino local do arquivo"
+              data-testid="export-destination-input"
+              placeholder="C:\\Users\\Public\\Documents\\second-sight-relatorio.md"
+              className="font-mono-tabular mt-1.5 w-full rounded-lg px-3 py-2 text-xs outline-none"
+              style={{
+                backgroundColor: "var(--bg-root)",
+                border: "1px solid var(--border-strong)",
+                color: "var(--text-1)",
+              }}
             />
-            <span>Exportar rascunhos de planos</span>
           </label>
 
-          <button
-            type="button"
-            disabled={busyAction}
-            onClick={() => void onGeneratePreview(format, includePlans)}
-            className="btn-primary rounded-lg px-4 py-2 text-xs"
-          >
-            Gerar preview de exportação
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            {(["markdown", "json", "csv"] as ExportFormat[]).map((fmt) => {
+              const active = format === fmt;
+              return (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => handleSelectFormat(fmt)}
+                  className="font-mono-tabular rounded-lg px-3 py-1.5 text-xs uppercase"
+                  style={{
+                    backgroundColor: active ? "var(--bg-surface-2)" : "transparent",
+                    color: active ? "var(--text-1)" : "var(--text-2)",
+                    border: active ? "1px solid var(--accent)" : "1px solid var(--border)",
+                  }}
+                >
+                  .{fmt === "markdown" ? "md" : fmt}
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              disabled={busyAction || !destination.trim()}
+              onClick={() => void onGeneratePreview(format, destination.trim(), includePlans)}
+              className="btn-primary rounded-lg px-4 py-2 text-xs"
+            >
+              Gerar preview de exportação
+            </button>
+          </div>
         </div>
 
         {exportPreview && (
@@ -253,6 +325,13 @@ export function ReportsPage({
                 SHA-256: {exportPreview.payload_hash_sha256}
               </span>
             </div>
+
+            <p className="text-xs" data-testid="export-preview-destination" style={{ color: "var(--text-2)" }}>
+              Destino local:{" "}
+              <span className="font-mono-tabular" style={{ color: "var(--text-1)" }}>
+                {exportPreview.destination}
+              </span>
+            </p>
 
             <pre
               className="font-mono-tabular max-h-56 overflow-auto whitespace-pre-wrap rounded-lg p-3 text-[11px]"
@@ -278,7 +357,7 @@ export function ReportsPage({
 
         {exportReceipt && (
           <div
-            className="mt-4 rounded-lg p-3 text-xs"
+            className="mt-4 space-y-1 rounded-lg p-3 text-xs"
             data-testid="export-receipt"
             style={{
               backgroundColor: "var(--ok-soft)",
@@ -286,8 +365,13 @@ export function ReportsPage({
               color: "var(--ok)",
             }}
           >
-            Exportação concluída ({exportReceipt.format}) · SHA-256:{" "}
-            <span className="font-mono-tabular">{exportReceipt.payload_hash_sha256}</span>
+            <p>
+              Exportação concluída ({exportReceipt.format}) · SHA-256:{" "}
+              <span className="font-mono-tabular">{exportReceipt.payload_hash_sha256}</span>
+            </p>
+            <p data-testid="export-receipt-destination" style={{ color: "var(--text-1)" }}>
+              Destino: <span className="font-mono-tabular">{exportReceipt.destination}</span>
+            </p>
           </div>
         )}
       </section>

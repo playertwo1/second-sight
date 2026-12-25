@@ -140,7 +140,16 @@ body,
   outline-offset: 2px;
 }
 
-/* Suporte a movimento reduzido */
+/* Suporte a movimento reduzido (preferência do SO ou ajuste manual na Tela 11) */
+:root[data-reduced-motion="true"] *,
+:root[data-reduced-motion="true"] *::before,
+:root[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -150,6 +159,32 @@ body,
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Alto contraste reforçado (ajuste manual na Tela 11) */
+:root[data-high-contrast="true"] {
+  --bg-root: #000000;
+  --bg-sidebar: #050507;
+  --bg-surface: #0C0E12;
+  --bg-surface-2: #141821;
+  --border: rgba(255, 255, 255, 0.34);
+  --border-strong: rgba(255, 255, 255, 0.65);
+  --text-1: #FFFFFF;
+  --text-2: #D8DCE6;
+  --text-3: #B9C1D1;
+  --accent: #8FA8FF;
+  --accent-soft: rgba(143, 168, 255, 0.24);
+}
+
+:root[data-high-contrast="true"] .mica-panel,
+:root[data-high-contrast="true"] .mica-elevated,
+:root[data-high-contrast="true"] .mica-sidebar {
+  border-color: var(--border-strong);
+}
+
+:root[data-high-contrast="true"] :focus-visible {
+  outline: 3px solid #FFFFFF;
+  outline-offset: 2px;
 }
 
 /* Alto contraste do Windows */

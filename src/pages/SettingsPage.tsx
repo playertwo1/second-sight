@@ -21,8 +21,16 @@ const LOCKED_INTEGRATIONS = [
   },
 ] as const;
 
-export function SettingsPage() {
-  const [settings, setSettings] = useState<SettingsDto | null>(null);
+interface SettingsPageProps {
+  initialSettings?: SettingsDto | null;
+  onSettingsChanged?: (next: SettingsDto) => void;
+}
+
+export function SettingsPage({
+  initialSettings = null,
+  onSettingsChanged,
+}: SettingsPageProps = {}) {
+  const [settings, setSettings] = useState<SettingsDto | null>(initialSettings);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [doctorBusy, setDoctorBusy] = useState(false);
@@ -34,6 +42,7 @@ export function SettingsPage() {
       .then((next) => {
         if (!active) return;
         setSettings(next);
+        onSettingsChanged?.(next);
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -42,7 +51,9 @@ export function SettingsPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [onSettingsChanged]);
+
+  const currentSettings = settings ?? initialSettings;
 
   const handleSavePatch = async (patch: Parameters<typeof settingsUpdate>[0]) => {
     setBusy(true);
@@ -50,6 +61,7 @@ export function SettingsPage() {
     try {
       const updated = await settingsUpdate(patch);
       setSettings(updated);
+      onSettingsChanged?.(updated);
       setFeedback({ kind: "ok", text: "Ajustes locais salvos com segurança." });
     } catch (err) {
       setFeedback({ kind: "error", text: parseIpcError(err) });
@@ -122,15 +134,15 @@ export function SettingsPage() {
               <div className="flex items-center justify-between">
                 <span>Limite máximo de CPU em sessão ativa</span>
                 <span className="font-mono-tabular font-semibold" style={{ color: "var(--text-1)" }}>
-                  {settings?.cpu_limit_pct ?? 5}%
+                  {currentSettings?.cpu_limit_pct ?? 5}%
                 </span>
               </div>
               <input
                 type="range"
                 min={1}
                 max={20}
-                value={settings?.cpu_limit_pct ?? 5}
-                disabled={busy || !settings}
+                value={currentSettings?.cpu_limit_pct ?? 5}
+                disabled={busy || !currentSettings}
                 onChange={(e) => void handleSavePatch({ cpu_limit_pct: Number(e.target.value) })}
                 className="mt-2 w-full accent-[#6C8CFF]"
               />
@@ -141,25 +153,25 @@ export function SettingsPage() {
                 key: "pause_on_battery_saver" as const,
                 label: "Pausar automaticamente em economia de bateria",
                 detail: "Evita impacto térmico ou de autonomia em notebook.",
-                checked: settings?.pause_on_battery_saver ?? true,
+                checked: currentSettings?.pause_on_battery_saver ?? true,
               },
               {
                 key: "silent_alerts" as const,
                 label: "Alertas silenciosos na bandeja",
                 detail: "Sem pop-ups intrusivos ou sons durante foco.",
-                checked: settings?.silent_alerts ?? true,
+                checked: currentSettings?.silent_alerts ?? true,
               },
               {
                 key: "reduced_motion" as const,
                 label: "Movimento reduzido",
                 detail: "Minimiza transições e animações da interface.",
-                checked: settings?.reduced_motion ?? false,
+                checked: currentSettings?.reduced_motion ?? false,
               },
               {
                 key: "high_contrast" as const,
                 label: "Alto contraste reforçado",
                 detail: "Aumenta destaque de bordas e estados críticos.",
-                checked: settings?.high_contrast ?? false,
+                checked: currentSettings?.high_contrast ?? false,
               },
             ].map((item) => (
               <label
@@ -181,12 +193,31 @@ export function SettingsPage() {
                 <input
                   type="checkbox"
                   checked={item.checked}
-                  disabled={busy || !settings}
+                  disabled={busy || !currentSettings}
                   onChange={(e) => void handleSavePatch({ [item.key]: e.target.checked })}
                   className="h-4 w-4 accent-[#6C8CFF]"
                 />
               </label>
             ))}
+          </div>
+
+          <div
+            data-testid="settings-persistence-summary"
+            className="rounded-xl px-3.5 py-3 text-[11.5px]"
+            style={{
+              backgroundColor: "var(--bg-root)",
+              border: "1px solid var(--border)",
+              color: "var(--text-2)",
+            }}
+          >
+            Limites persistidos em <code className="font-mono-tabular">settings</code> e ativos para
+            futuras sessões de coleta local:{" "}
+            <span className="font-mono-tabular" style={{ color: "var(--text-1)" }}>
+              CPU ≤ {currentSettings?.cpu_limit_pct ?? 5}% · economia de bateria:{" "}
+              {currentSettings?.pause_on_battery_saver ?? true ? "pausa ativa" : "desativada"} · alertas
+              silenciosos: {currentSettings?.silent_alerts ?? true ? "ligados" : "desligados"}
+            </span>
+            .
           </div>
         </section>
 

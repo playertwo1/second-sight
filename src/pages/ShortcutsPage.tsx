@@ -33,6 +33,7 @@ export function ShortcutsPage({
   const [query, setQuery] = useState("");
   const [appFilter, setAppFilter] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
 
   const selected =
     shortcuts.find((s) => s.item.id === selectedId) ??
@@ -43,6 +44,27 @@ export function ShortcutsPage({
     () => (selected ? extractActiveKeys(selected.item.chord) : new Set<string>()),
     [selected],
   );
+
+  const handleCopyUrl = async (url: string) => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const helper = document.createElement("textarea");
+        helper.value = url;
+        helper.setAttribute("readonly", "true");
+        helper.style.position = "fixed";
+        helper.style.opacity = "0";
+        document.body.appendChild(helper);
+        helper.select();
+        document.execCommand("copy");
+        document.body.removeChild(helper);
+      }
+      setCopyFeedback("URL copiada");
+    } catch {
+      setCopyFeedback("Não foi possível copiar automaticamente");
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -112,7 +134,10 @@ export function ShortcutsPage({
                 <button
                   key={entry.item.id}
                   type="button"
-                  onClick={() => setSelectedId(entry.item.id)}
+                  onClick={() => {
+                    setSelectedId(entry.item.id);
+                    setCopyFeedback(null);
+                  }}
                   className="mica-panel flex w-full items-center justify-between gap-3 rounded-xl p-3.5 text-left transition-colors"
                   style={{
                     borderColor: isSelected ? "var(--accent)" : "var(--border)",
@@ -220,19 +245,39 @@ export function ShortcutsPage({
               </p>
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg p-3 text-xs" style={{ backgroundColor: "var(--bg-surface-2)", border: "1px solid var(--border)" }}>
-              <span style={{ color: "var(--text-2)" }}>
-                Fonte oficial verificada:
-              </span>
-              <a
-                href={selected.item.docs_url}
-                target="_blank"
-                rel="noreferrer"
-                className="font-mono-tabular truncate underline"
-                style={{ color: "var(--accent)" }}
-              >
-                {selected.item.docs_url}
-              </a>
+            <div
+              className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg p-3 text-xs"
+              style={{ backgroundColor: "var(--bg-surface-2)", border: "1px solid var(--border)" }}
+            >
+              <div className="min-w-0 flex-1">
+                <p style={{ color: "var(--text-2)" }}>Fonte oficial verificada:</p>
+                <p
+                  data-testid="shortcut-docs-url"
+                  className="font-mono-tabular mt-0.5 break-all text-[11px]"
+                  style={{ color: "var(--accent)" }}
+                >
+                  {selected.item.docs_url}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {copyFeedback && (
+                  <span
+                    role="status"
+                    data-testid="shortcut-copy-feedback"
+                    className="text-[11px] font-medium"
+                    style={{ color: "var(--ok)" }}
+                  >
+                    {copyFeedback}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleCopyUrl(selected.item.docs_url)}
+                  className="btn-secondary rounded-lg px-3 py-1.5 text-xs"
+                >
+                  Copiar URL oficial
+                </button>
+              </div>
             </div>
           </section>
         )}

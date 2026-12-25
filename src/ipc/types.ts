@@ -371,6 +371,7 @@ export type ExportFormat = "markdown" | "json" | "csv";
 export interface ExportPreviewDto {
   preview_id: string;
   format: ExportFormat;
+  destination: string;
   payload_minimal: string;
   payload_hash_sha256: string;
   record_count: number;
@@ -379,6 +380,7 @@ export interface ExportPreviewDto {
 export interface ExportReceiptDto {
   export_id: string;
   format: ExportFormat;
+  destination: string;
   payload_hash_sha256: string;
   exported_at: string;
   status: string;

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { setIpcTransport } from "./ipc/client";
 import { createMockIpcTransport } from "./ipc/mockRuntime";
@@ -65,11 +65,12 @@ describe("Second Sight S08 — Telas 05-09 e Fluxo Sintético Fim-a-Fim", () => 
       expect(screen.getByTestId("review-verdict-status").textContent).toContain("useful");
     });
 
-    // 07 — Atalhos (AC13)
+    // 07 — Atalhos (AC13, B8: sem target="_blank", copiar URL oficial)
     fireEvent.click(screen.getByRole("button", { name: /07\s*Atalhos/i }));
     await waitFor(() => {
       expect(screen.getByLabelText("Buscar atalhos")).toBeTruthy();
     });
+    expect(document.querySelector('a[target="_blank"]')).toBeNull();
     fireEvent.change(screen.getByLabelText("Buscar atalhos"), {
       target: { value: "paleta" },
     });
@@ -79,6 +80,16 @@ describe("Second Sight S08 — Telas 05-09 e Fluxo Sintético Fim-a-Fim", () => 
     fireEvent.click(screen.getByRole("button", { name: "Marcar como Aprendido" }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Desmarcar aprendido" })).toBeTruthy();
+    });
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Copiar URL oficial" }));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("shortcut-copy-feedback").textContent).toBe("URL copiada");
     });
 
     // 08 — Automações (AC15 — zero botão Executar)
@@ -98,19 +109,65 @@ describe("Second Sight S08 — Telas 05-09 e Fluxo Sintético Fim-a-Fim", () => 
     expect(screen.getByRole("button", { name: "Exportar" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Descartar" })).toBeTruthy();
 
-    // 09 — Relatórios e Exportação (AC16)
-    fireEvent.click(screen.getByRole("button", { name: /09\s*Relatórios/i }));
+    // 08 -> 09: Exportar planos pré-seleciona "Planos revisáveis (.md)" (B6-UI)
+    fireEvent.click(screen.getByRole("button", { name: "Exportar" }));
     await waitFor(() => {
       expect(screen.getByText("Relatórios e Exportação")).toBeTruthy();
+    });
+    expect(
+      screen.getByRole("radio", { name: "Planos revisáveis (.md)" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    const destinationInput = screen.getByTestId("export-destination-input") as HTMLInputElement;
+    expect(destinationInput.value).toMatch(/\.md$/);
+    fireEvent.change(destinationInput, {
+      target: { value: "C:\\Users\\Public\\Documents\\plano-revisavel.md" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
     await waitFor(() => {
       const hashEl = screen.getByTestId("export-preview-sha256");
       expect(hashEl.textContent).toMatch(/SHA-256:\s*[a-f0-9]{64}/);
+      expect(screen.getByTestId("export-preview-destination").textContent).toContain(
+        "C:\\Users\\Public\\Documents\\plano-revisavel.md",
+      );
     });
     fireEvent.click(screen.getByRole("button", { name: "Confirmar exportação" }));
     await waitFor(() => {
       expect(screen.getByTestId("export-receipt").textContent).toContain("Exportação concluída");
+      expect(screen.getByTestId("export-receipt-destination").textContent).toContain(
+        "C:\\Users\\Public\\Documents\\plano-revisavel.md",
+      );
     });
+  });
+
+  it("B6-UI: mockRuntime exige destination não vazio, valida planos vazios e troca extensão ao alternar formato", async () => {
+    const mock = createMockIpcTransport({ preloadFixture: true });
+    await expect(
+      mock.invoke("export_preview", {
+        format: "markdown",
+        destination: "   ",
+        includePlans: false,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    await expect(
+      mock.invoke("export_preview", {
+        format: "markdown",
+        destination: "C:\\Users\\Public\\Documents\\planos.md",
+        includePlans: true,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    setIpcTransport(mock);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /09\s*Relatórios/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-destination-input")).toBeTruthy();
+    });
+    const dest = screen.getByTestId("export-destination-input") as HTMLInputElement;
+    expect(dest.value).toMatch(/\.md$/);
+    fireEvent.click(screen.getByRole("button", { name: ".json" }));
+    expect(dest.value).toMatch(/\.json$/);
+    fireEvent.click(screen.getByRole("button", { name: ".csv" }));
+    expect(dest.value).toMatch(/\.csv$/);
   });
 });
