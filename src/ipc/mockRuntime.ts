@@ -8,6 +8,8 @@ import type {
   AllowedDurationMinutes,
   AppBreakdownDto,
   BackupResultDto,
+  AutomationPlanDto,
+  CatalogEntryDto,
   ConsentMode,
   ConsentPreview,
   DashboardSummaryDto,
@@ -16,11 +18,16 @@ import type {
   DeleteScopeDto,
   DoctorReport,
   DomainErrorDto,
+  ExportFormat,
+  ExportPreviewDto,
+  ExportReceiptDto,
+  FeedbackVerdict,
   IntervalDto,
   IpcTransport,
   PrivacyAuditDto,
   PrivacyOverviewDto,
   RetentionPolicy,
+  OpportunityDto,
   RhythmBucketDto,
   SessionSnapshot,
   SessionState,
@@ -28,6 +35,9 @@ import type {
   SettingsUpdateDto,
   StopReason,
   TrayStatusDto,
+  TrialRecordDto,
+  TrialSummaryDto,
+  WeeklyReportKpisDto,
 } from "./types";
 
 function domainError(code: DomainErrorDto["code"], message: string): DomainErrorDto {
@@ -244,6 +254,236 @@ function summarize(intervals: IntervalDto[], sessionState: SessionState, dataSou
   };
 }
 
+function buildSeedShortcuts(): CatalogEntryDto[] {
+  const verifiedAt = "2026-12-22T00:00:00Z";
+  const winDocs =
+    "https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec";
+  const vscodeDocs = "https://code.visualstudio.com/docs/reference/default-keybindings";
+  const wtDocs = "https://learn.microsoft.com/en-us/windows/terminal/customize-settings/actions";
+  return [
+    {
+      item: {
+        id: "06000000-0000-4000-8000-000000000001",
+        app_id: "mock-windows_11",
+        version_range: "22H2-25H2",
+        layout: "any",
+        action: "alternar_janelas",
+        chord: "Alt+Tab",
+        docs_url: winDocs,
+        verified_at: verifiedAt,
+      },
+      platform: "windows-11",
+      learned: false,
+      practice_count: 0,
+    },
+    {
+      item: {
+        id: "06000000-0000-4000-8000-000000000002",
+        app_id: "mock-windows_11",
+        version_range: "22H2-25H2",
+        layout: "any",
+        action: "ajustar_janela_lado_a_lado",
+        chord: "Win+Left / Win+Right",
+        docs_url: winDocs,
+        verified_at: verifiedAt,
+      },
+      platform: "windows-11",
+      learned: false,
+      practice_count: 0,
+    },
+    {
+      item: {
+        id: "06000000-0000-4000-8000-000000000011",
+        app_id: "mock-editor",
+        version_range: "1.80-1.99",
+        layout: "any",
+        action: "abrir_paleta_comandos",
+        chord: "Ctrl+Shift+P",
+        docs_url: vscodeDocs,
+        verified_at: verifiedAt,
+      },
+      platform: "windows-11",
+      learned: false,
+      practice_count: 0,
+    },
+    {
+      item: {
+        id: "06000000-0000-4000-8000-000000000012",
+        app_id: "mock-editor",
+        version_range: "1.80-1.99",
+        layout: "any",
+        action: "buscar_arquivo_rapido",
+        chord: "Ctrl+P",
+        docs_url: vscodeDocs,
+        verified_at: verifiedAt,
+      },
+      platform: "windows-11",
+      learned: false,
+      practice_count: 0,
+    },
+    {
+      item: {
+        id: "06000000-0000-4000-8000-000000000021",
+        app_id: "mock-explorer",
+        version_range: "10.0-11.99",
+        layout: "any",
+        action: "focar_barra_endereco",
+        chord: "Ctrl+L",
+        docs_url: winDocs,
+        verified_at: verifiedAt,
+      },
+      platform: "windows-11",
+      learned: false,
+      practice_count: 0,
+    },
+    {
+      item: {
+        id: "06000000-0000-4000-8000-000000000031",
+        app_id: "mock-terminal_fixture",
+        version_range: "1.18-1.99",
+        layout: "any",
+        action: "abrir_nova_aba",
+        chord: "Ctrl+Shift+T",
+        docs_url: wtDocs,
+        verified_at: verifiedAt,
+      },
+      platform: "windows-11",
+      learned: false,
+      practice_count: 0,
+    },
+  ];
+}
+
+function buildFixtureOpportunities(): OpportunityDto[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: "05000000-0000-4000-8000-000000000001",
+      session_id: FIXTURE_SESSION_ID,
+      rule_key: "R01",
+      rule_version: 1,
+      kind: "r01_pair_alternation",
+      hypothesis: "Talvez exista um fluxo de ida e volta entre dois aplicativos permitidos.",
+      confidence: "low",
+      status: "needs_confirmation",
+      observation_kind: "authorized_app_transitions",
+      evidence_id: "05100000-0000-4000-8000-000000000001",
+      interval_count: 6,
+      count: 5,
+      window_ms: 600_000,
+      coverage_bps: 9000,
+      coverage_pct: 90,
+      bounded_range: "0..340000ms",
+      limitation:
+        "O que não sabemos: observamos apenas metadados de tempo entre aplicativos permitidos; não lemos conteúdo, títulos de janela, URLs nem intenção. Trocas de aplicativo podem ser parte necessária do trabalho.",
+      next_action:
+        "Confirmar se ambos os aplicativos são necessários para essa etapa e se a alternância faz sentido no seu fluxo.",
+      created_at: now,
+      review_note: null,
+      review_verdict: null,
+    },
+    {
+      id: "05000000-0000-4000-8000-000000000002",
+      session_id: FIXTURE_SESSION_ID,
+      rule_key: "R02",
+      rule_version: 1,
+      kind: "r02_short_returns",
+      hypothesis:
+        "Foram observados retornos curtos ao mesmo aplicativo permitido; talvez valha revisar a navegação.",
+      confidence: "low",
+      status: "needs_confirmation",
+      observation_kind: "authorized_short_returns",
+      evidence_id: "05100000-0000-4000-8000-000000000002",
+      interval_count: 7,
+      count: 3,
+      window_ms: 600_000,
+      coverage_bps: 9000,
+      coverage_pct: 90,
+      bounded_range: "340000..537000ms",
+      limitation:
+        "O que não sabemos: observamos apenas metadados temporais; não lemos conteúdo nem sabemos se esses retornos curtos envolvem o mesmo passo interno ou atividades distintas. Trocas rápidas podem ser necessárias.",
+      next_action:
+        "Confirmar se esses retornos curtos fazem parte do seu fluxo normal ou se um ajuste de organização ajudaria.",
+      created_at: now,
+      review_note: null,
+      review_verdict: null,
+    },
+  ];
+}
+
+function summarizeMockTrials(
+  taskId: string,
+  records: TrialRecordDto[],
+  declaredWeeklyFrequency: number | null,
+): TrialSummaryDto {
+  const seen = new Set<string>();
+  const deltas: number[] = [];
+  let totalGain = 0;
+
+  for (const rec of records) {
+    if (rec.task_id !== taskId || !rec.comparable || seen.has(rec.id)) continue;
+    seen.add(rec.id);
+    const delta = rec.baseline_ms - rec.alternative_ms;
+    deltas.push(delta);
+    totalGain += delta;
+  }
+
+  let medianDiffMs: number | null = null;
+  if (deltas.length >= 3) {
+    const sorted = [...deltas].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    medianDiffMs =
+      sorted.length % 2 === 1
+        ? sorted[mid]
+        : Math.trunc((sorted[mid - 1] + sorted[mid]) / 2);
+  }
+
+  const potentialGainMs =
+    medianDiffMs !== null &&
+    medianDiffMs > 0 &&
+    declaredWeeklyFrequency !== null &&
+    declaredWeeklyFrequency > 0
+      ? medianDiffMs * declaredWeeklyFrequency
+      : null;
+
+  return {
+    task_id: taskId,
+    sample_count: deltas.length,
+    median_diff_ms: medianDiffMs,
+    total_measured_gain_ms: totalGain,
+    potential_gain_ms: potentialGainMs,
+    comparable_only: true,
+  };
+}
+
+function renderPlanMarkdown(templateId: string, description: string): { title: string; markdown: string } {
+  const titleMap: Record<string, string> = {
+    organize_synthetic_copies: "Plano revisável — Organizar cópias sintéticas",
+    shortcut_practice_plan: "Plano revisável — Treino manual de atalhos",
+    diagnostic_review: "Plano revisável — Revisão diagnóstica",
+    manual_checklist: "Plano revisável — Checklist manual",
+  };
+  const title = titleMap[templateId] ?? titleMap.manual_checklist;
+  const markdown = [
+    `# ${title}`,
+    "",
+    "> **Aviso:** O Second Sight **não executa** este plano automaticamente. Este documento é apenas um rascunho revisável para execução manual pelo usuário.",
+    "",
+    "## Objetivo",
+    `- Tarefa declarada: ${description}`,
+    "",
+    "## Passos manuais",
+    "1. Revisar as entradas e saídas esperadas da tarefa declarada.",
+    "2. Executar cada etapa manualmente, conferindo o resultado intermediário.",
+    "3. Registrar o tempo gasto apenas se desejar comparar antes/depois.",
+    "",
+    "## Rollback",
+    "- Interromper imediatamente se o resultado divergir do esperado.",
+    "- Reverter manualmente apenas os itens alterados utilizando backup prévio.",
+  ].join("\n");
+  return { title, markdown };
+}
+
 export interface MockRuntimeOptions {
   initialState?: SessionState;
   preloadFixture?: boolean;
@@ -292,6 +532,11 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
       policy_version: POLICY_VERSION,
     });
   };
+  let opportunities: OpportunityDto[] = options.preloadFixture ? buildFixtureOpportunities() : [];
+  const trialRecords: TrialRecordDto[] = [];
+  const shortcuts: CatalogEntryDto[] = buildSeedShortcuts();
+  let plans: AutomationPlanDto[] = [];
+  const pendingExports = new Map<string, ExportPreviewDto>();
 
   const getTrayStatus = (): TrayStatusDto => {
     const now = Date.now();
@@ -450,6 +695,9 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
 
         case "activity_load_fixture_demo":
           intervals = buildFixtureIntervals();
+          if (opportunities.length === 0) {
+            opportunities = buildFixtureOpportunities();
+          }
           return summarize(intervals, snapshot.state, "fixture_demo") as T;
 
         case "privacy_get_overview": {
@@ -618,6 +866,242 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             retention_policy: retentionPolicy,
             integrations: { lumen: false, segundamente: false, command: false },
           } as T;
+        }
+
+        case "opportunities_list":
+          if (intervals.length > 0 && opportunities.length === 0) {
+            opportunities = buildFixtureOpportunities();
+          }
+          return opportunities.slice(0, 3).map((o) => ({ ...o })) as T;
+
+        case "opportunity_review": {
+          const oppId = String(args.opportunityId ?? "");
+          const verdict = args.verdict as FeedbackVerdict;
+          const safeNote = typeof args.safeNote === "string" ? args.safeNote.trim() || null : null;
+          const target = opportunities.find((o) => o.id === oppId);
+          if (!target) {
+            throw domainError("INVALID_INPUT", "Oportunidade não encontrada.");
+          }
+          if (verdict === "useful") {
+            target.status = "actionable";
+            target.confidence = "confirmed";
+          } else if (verdict === "dismiss" || verdict === "not_applicable") {
+            target.status = "dismissed";
+          } else if (verdict === "edit_hypothesis") {
+            if (!safeNote) {
+              throw domainError("INVALID_INPUT", "edit_hypothesis exige texto revisado em safeNote.");
+            }
+            target.hypothesis = safeNote;
+          }
+          target.review_verdict = verdict;
+          target.review_note = safeNote;
+          return { ...target } as T;
+        }
+
+        case "trials_record": {
+          const taskId = String(args.taskId ?? "");
+          const opportunityId = typeof args.opportunityId === "string" ? args.opportunityId : null;
+          const baselineMs = Number(args.baselineMs ?? 0);
+          const alternativeMs = Number(args.alternativeMs ?? 0);
+          const comparable = Boolean(args.comparable);
+          const freqRaw = args.declaredWeeklyFrequency;
+          const freq =
+            typeof freqRaw === "number" && freqRaw > 0 ? Math.floor(freqRaw) : null;
+          const delta = baselineMs - alternativeMs;
+          const result = !comparable
+            ? "not_comparable"
+            : delta > 0
+              ? "improvement"
+              : delta < 0
+                ? "regression"
+                : "neutral";
+          const record: TrialRecordDto = {
+            id: generateUuidV4(),
+            task_id: taskId,
+            opportunity_id: opportunityId,
+            baseline_ms: baselineMs,
+            alternative_ms: alternativeMs,
+            comparable,
+            result,
+            created_at: new Date().toISOString(),
+          };
+          trialRecords.push(record);
+          const summary = summarizeMockTrials(taskId, trialRecords, freq);
+          return { record, summary } as T;
+        }
+
+        case "trials_summary": {
+          const taskId = String(args.taskId ?? "");
+          const freqRaw = args.declaredWeeklyFrequency;
+          const freq =
+            typeof freqRaw === "number" && freqRaw > 0 ? Math.floor(freqRaw) : null;
+          const recs = trialRecords.filter((r) => r.task_id === taskId);
+          const summary = summarizeMockTrials(taskId, trialRecords, freq);
+          return [recs, summary] as T;
+        }
+
+        case "shortcuts_search": {
+          const query = String(args.query ?? "").trim().toLowerCase();
+          const appFilter = String(args.appFilter ?? "").trim().toLowerCase();
+          return shortcuts
+            .filter((entry) => {
+              const appOk =
+                !appFilter ||
+                appFilter === "all" ||
+                entry.item.app_id.toLowerCase().includes(appFilter) ||
+                entry.platform.toLowerCase().includes(appFilter);
+              if (!appOk) return false;
+              if (!query) return true;
+              return (
+                entry.item.action.toLowerCase().includes(query) ||
+                entry.item.chord.toLowerCase().includes(query) ||
+                entry.item.layout.toLowerCase().includes(query) ||
+                entry.platform.toLowerCase().includes(query)
+              );
+            })
+            .map((e) => ({ ...e, item: { ...e.item } })) as T;
+        }
+
+        case "shortcuts_mark_learned": {
+          const shortcutId = String(args.shortcutId ?? "");
+          const learned = Boolean(args.learned);
+          const entry = shortcuts.find((e) => e.item.id === shortcutId);
+          if (!entry) {
+            throw domainError("INVALID_INPUT", "Atalho não encontrado.");
+          }
+          entry.learned = learned;
+          return { ...entry, item: { ...entry.item } } as T;
+        }
+
+        case "plans_list":
+          return plans.map((p) => ({ ...p })) as T;
+
+        case "plans_draft": {
+          const taskId = String(args.taskId ?? "");
+          const desc = String(args.voluntaryDescription ?? "").trim();
+          const templateId = String(args.safeTemplateId ?? "manual_checklist").trim();
+          if (!desc) {
+            throw domainError("INVALID_INPUT", "Descrição voluntária vazia.");
+          }
+          const lower = desc.toLowerCase();
+          if (lower.includes("rm -rf") || lower.includes("remove-item") || lower.includes("format ")) {
+            throw domainError("DENIED_SCOPE", "Descrição contém padrão destrutivo não permitido.");
+          }
+          const { title, markdown } = renderPlanMarkdown(templateId, desc);
+          const plan: AutomationPlanDto = {
+            id: generateUuidV4(),
+            task_id: taskId,
+            title,
+            plan_markdown: markdown,
+            risk: "low",
+            status: "draft",
+            created_at: new Date().toISOString(),
+          };
+          plans = [plan, ...plans];
+          return { ...plan } as T;
+        }
+
+        case "plans_discard": {
+          const planId = String(args.planId ?? "");
+          const before = plans.length;
+          plans = plans.filter((p) => p.id !== planId);
+          return (plans.length < before) as T;
+        }
+
+        case "reports_get_weekly_kpis": {
+          const sum = summarize(intervals, snapshot.state, intervals.length > 0 ? "fixture_demo" : "empty");
+          const validated = opportunities.filter(
+            (o) => o.status === "actionable" || o.status === "trial" || o.status === "measured",
+          ).length;
+          const seenTrials = new Set<string>();
+          let totalGain = 0;
+          for (const rec of trialRecords) {
+            if (!rec.comparable || seenTrials.has(rec.id)) continue;
+            seenTrials.add(rec.id);
+            totalGain += rec.baseline_ms - rec.alternative_ms;
+          }
+          const kpis: WeeklyReportKpisDto = {
+            sessions_count: intervals.length > 0 ? 1 : 0,
+            total_active_ms: sum.active_ms,
+            total_idle_ms: sum.idle_ms,
+            total_unobserved_ms: sum.unobserved_ms,
+            average_coverage_pct: sum.coverage_pct,
+            transitions_count: sum.transitions,
+            validated_opportunities: validated,
+            measured_trials_count: seenTrials.size,
+            total_measured_gain_ms: totalGain,
+            daily_series:
+              intervals.length > 0
+                ? [
+                    {
+                      label: "S1",
+                      active_ms: sum.active_ms,
+                      idle_ms: sum.idle_ms,
+                      unobserved_ms: sum.unobserved_ms,
+                      coverage_pct: sum.coverage_pct,
+                    },
+                  ]
+                : [],
+            data_source: sum.data_source,
+          };
+          return kpis as T;
+        }
+
+        case "export_preview": {
+          const format = (args.format as ExportFormat) ?? "markdown";
+          const includePlans = Boolean(args.includePlans);
+          if (intervals.length === 0 && plans.length === 0) {
+            throw domainError("INVALID_INPUT", "Não há sessões nem planos disponíveis para exportação.");
+          }
+          const sum = summarize(intervals, snapshot.state, intervals.length > 0 ? "fixture_demo" : "empty");
+          let payload: string;
+          if (format === "markdown") {
+            payload = includePlans && plans.length > 0
+              ? plans.map((p) => p.plan_markdown).join("\n\n---\n\n")
+              : `# Exportação Second Sight\n\n- Sessões: ${intervals.length > 0 ? 1 : 0}\n- Ativo observado (ms): ${sum.active_ms}\n- Ocioso estimado (ms): ${sum.idle_ms}\n- Não observado (ms): ${sum.unobserved_ms}\n- Cobertura (%): ${sum.coverage_pct}\n`;
+          } else if (format === "json") {
+            payload = JSON.stringify(
+              {
+                schema_version: 1,
+                format: "json",
+                record_count: includePlans ? plans.length : 1,
+                records:
+                  includePlans && plans.length > 0
+                    ? plans.map((p) => ({ kind: "plan", plan_id: p.id, title: p.title, risk: p.risk, status: p.status }))
+                    : [{ kind: "session", session_id: FIXTURE_SESSION_ID, active_ms: sum.active_ms, idle_ms: sum.idle_ms, unobserved_ms: sum.unobserved_ms, transitions: sum.transitions }],
+              },
+              null,
+              2,
+            );
+          } else {
+            payload = `kind,id,timestamp,summary,active_ms,idle_ms,unobserved_ms,transitions,status\nsession,${FIXTURE_SESSION_ID},${new Date().toISOString()},,${sum.active_ms},${sum.idle_ms},${sum.unobserved_ms},${sum.transitions},observed\n`;
+          }
+          const preview: ExportPreviewDto = {
+            preview_id: generateUuidV4(),
+            format,
+            payload_minimal: payload,
+            payload_hash_sha256: deterministicHexHash(payload),
+            record_count: includePlans && plans.length > 0 ? plans.length : 1,
+          };
+          pendingExports.set(preview.preview_id, preview);
+          return { ...preview } as T;
+        }
+
+        case "export_confirm": {
+          const previewId = String(args.previewId ?? "");
+          const preview = pendingExports.get(previewId);
+          if (!preview) {
+            throw domainError("CONSENT_REQUIRED", "Preview de exportação ausente ou já expirado.");
+          }
+          pendingExports.delete(previewId);
+          const receipt: ExportReceiptDto = {
+            export_id: generateUuidV4(),
+            format: preview.format,
+            payload_hash_sha256: preview.payload_hash_sha256,
+            exported_at: new Date().toISOString(),
+            status: "exported",
+          };
+          return receipt as T;
         }
 
         default:

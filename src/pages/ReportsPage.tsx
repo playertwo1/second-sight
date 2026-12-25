@@ -1,0 +1,296 @@
+import { useState } from "react";
+import type {
+  ExportFormat,
+  ExportPreviewDto,
+  ExportReceiptDto,
+  WeeklyReportKpisDto,
+} from "../ipc/types";
+
+interface ReportsPageProps {
+  kpis: WeeklyReportKpisDto;
+  exportPreview: ExportPreviewDto | null;
+  exportReceipt: ExportReceiptDto | null;
+  busyAction: boolean;
+  onGeneratePreview: (format: ExportFormat, includePlans: boolean) => Promise<void>;
+  onConfirmExport: (previewId: string) => Promise<void>;
+  onLoadDemo: () => void;
+}
+
+function formatDurationMinutes(ms: number): string {
+  const mins = Math.round(ms / 60_000);
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${h}h ${String(m).padStart(2, "0")}m`;
+}
+
+export function ReportsPage({
+  kpis,
+  exportPreview,
+  exportReceipt,
+  busyAction,
+  onGeneratePreview,
+  onConfirmExport,
+  onLoadDemo,
+}: ReportsPageProps) {
+  const [format, setFormat] = useState<ExportFormat>("markdown");
+  const [includePlans, setIncludePlans] = useState(false);
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  const series = kpis.daily_series;
+  const maxMs = Math.max(
+    60_000,
+    ...series.map((p) => p.active_ms + p.idle_ms + p.unobserved_ms),
+  );
+
+  const hoveredPoint = hoveredIdx !== null ? series[hoveredIdx] ?? null : null;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="font-mono-tabular text-[11px] uppercase tracking-wider" style={{ color: "var(--text-3)" }}>
+            Tela 09 · AC16
+          </p>
+          <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
+            Relatórios e Exportação
+          </h1>
+          <p className="mt-1 text-sm" style={{ color: "var(--text-2)" }}>
+            Comparação da própria rotina sem índice de produtividade. Exportação local sempre em 2
+            passos com prévia e SHA-256.
+          </p>
+        </div>
+        {kpis.sessions_count === 0 && (
+          <button
+            type="button"
+            disabled={busyAction}
+            onClick={onLoadDemo}
+            className="btn-secondary rounded-lg px-3 py-1.5 text-xs"
+          >
+            Carregar demonstração
+          </button>
+        )}
+      </div>
+
+      {/* KPIs semanais (sem score de produtividade) */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mica-panel rounded-xl p-4">
+          <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
+            Tempo ativo observado
+          </p>
+          <p className="font-mono-tabular mt-1 text-xl font-semibold" style={{ color: "var(--text-1)" }}>
+            {formatDurationMinutes(kpis.total_active_ms)}
+          </p>
+          <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-3)" }}>
+            {kpis.sessions_count} sessão(ões)
+          </p>
+        </div>
+        <div className="mica-panel rounded-xl p-4">
+          <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
+            Cobertura média
+          </p>
+          <p className="font-mono-tabular mt-1 text-xl font-semibold" style={{ color: "var(--accent)" }}>
+            {kpis.average_coverage_pct}%
+          </p>
+          <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-3)" }}>
+            observado / total
+          </p>
+        </div>
+        <div className="mica-panel rounded-xl p-4">
+          <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
+            Hipóteses validadas
+          </p>
+          <p className="font-mono-tabular mt-1 text-xl font-semibold" style={{ color: "var(--text-1)" }}>
+            {kpis.validated_opportunities}
+          </p>
+          <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-3)" }}>
+            marcadas como úteis
+          </p>
+        </div>
+        <div className="mica-panel rounded-xl p-4">
+          <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
+            Ganho medido (ensaios)
+          </p>
+          <p className="font-mono-tabular mt-1 text-xl font-semibold" style={{ color: kpis.total_measured_gain_ms < 0 ? "var(--danger)" : "var(--ok)" }}>
+            {Math.round(kpis.total_measured_gain_ms / 1000)} s
+          </p>
+          <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-3)" }}>
+            n = {kpis.measured_trials_count} ensaio(s)
+          </p>
+        </div>
+      </div>
+
+      {/* Gráfico duplo SVG (colunas + linha de cobertura %) */}
+      <section className="mica-panel relative rounded-xl p-5" aria-label="Gráfico duplo de tempo e cobertura">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-sm font-semibold" style={{ color: "var(--text-1)" }}>
+            Tempo observado e cobertura (%)
+          </h2>
+          {hoveredPoint ? (
+            <span className="font-mono-tabular text-[11px]" style={{ color: "var(--text-1)" }}>
+              {hoveredPoint.label}: {formatDurationMinutes(hoveredPoint.active_ms)} ativo ·{" "}
+              {hoveredPoint.coverage_pct}% cobertura
+            </span>
+          ) : (
+            <span className="text-[11px]" style={{ color: "var(--text-3)" }}>
+              Passe o cursor para ler detalhes
+            </span>
+          )}
+        </div>
+
+        {series.length === 0 ? (
+          <p className="mt-6 text-center text-xs" style={{ color: "var(--text-2)" }}>
+            Sem sessões registradas para traçar a série de cobertura.
+          </p>
+        ) : (
+          <svg viewBox="0 0 600 180" className="mt-4 w-full" role="img" aria-label="Colunas de tempo e linha de cobertura percentual">
+            {/* Grade horizontal */}
+            {[0, 50, 100].map((pct) => {
+              const y = 140 - (pct / 100) * 110;
+              return (
+                <g key={pct}>
+                  <line x1="40" y1={y} x2="560" y2={y} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+                  <text x="10" y={y + 4} fill="#5D6370" fontSize="10" fontFamily="Cascadia Mono, Consolas, monospace">
+                    {pct}%
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Colunas */}
+            {series.map((point, idx) => {
+              const slotW = 520 / Math.max(1, series.length);
+              const barW = Math.min(48, slotW * 0.52);
+              const x = 40 + idx * slotW + (slotW - barW) / 2;
+              const barH = ((point.active_ms + point.idle_ms) / maxMs) * 110;
+              const y = 140 - barH;
+              return (
+                <g
+                  key={point.label}
+                  onMouseEnter={() => setHoveredIdx(idx)}
+                  onMouseLeave={() => setHoveredIdx(null)}
+                >
+                  <rect x={x} y={y} width={barW} height={Math.max(4, barH)} rx={4} fill="#6C8CFF" opacity={hoveredIdx === idx ? 1 : 0.72} />
+                  <text x={x + barW / 2} y="160" textAnchor="middle" fill="#9298A6" fontSize="10" fontFamily="Cascadia Mono, Consolas, monospace">
+                    {point.label}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Linha de cobertura */}
+            {series.length > 0 && (
+              <polyline
+                fill="none"
+                stroke="#38C985"
+                strokeWidth="2"
+                points={series
+                  .map((p, idx) => {
+                    const slotW = 520 / Math.max(1, series.length);
+                    const cx = 40 + idx * slotW + slotW / 2;
+                    const cy = 140 - (p.coverage_pct / 100) * 110;
+                    return `${cx},${cy}`;
+                  })
+                  .join(" ")}
+              />
+            )}
+          </svg>
+        )}
+      </section>
+
+      {/* Fluxo de exportação em 2 passos (AC16) */}
+      <section className="mica-panel rounded-xl p-5" aria-label="Exportação manual em 2 passos">
+        <h2 className="font-display text-sm font-semibold" style={{ color: "var(--text-1)" }}>
+          Exportação manual (preview obrigatório com SHA-256)
+        </h2>
+
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          {(["markdown", "json", "csv"] as ExportFormat[]).map((fmt) => {
+            const active = format === fmt;
+            return (
+              <button
+                key={fmt}
+                type="button"
+                onClick={() => setFormat(fmt)}
+                className="font-mono-tabular rounded-lg px-3 py-1.5 text-xs uppercase"
+                style={{
+                  backgroundColor: active ? "var(--bg-surface-2)" : "transparent",
+                  color: active ? "var(--text-1)" : "var(--text-2)",
+                  border: active ? "1px solid var(--accent)" : "1px solid var(--border)",
+                }}
+              >
+                .{fmt === "markdown" ? "md" : fmt}
+              </button>
+            );
+          })}
+
+          <label className="flex items-center gap-2 text-xs" style={{ color: "var(--text-2)" }}>
+            <input
+              type="checkbox"
+              checked={includePlans}
+              onChange={(e) => setIncludePlans(e.target.checked)}
+            />
+            <span>Exportar rascunhos de planos</span>
+          </label>
+
+          <button
+            type="button"
+            disabled={busyAction}
+            onClick={() => void onGeneratePreview(format, includePlans)}
+            className="btn-primary rounded-lg px-4 py-2 text-xs"
+          >
+            Gerar preview de exportação
+          </button>
+        </div>
+
+        {exportPreview && (
+          <div className="mt-4 space-y-3 rounded-xl p-4" style={{ backgroundColor: "var(--bg-root)", border: "1px solid var(--border-strong)" }}>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span style={{ color: "var(--text-2)" }}>
+                Formato: <strong className="uppercase">{exportPreview.format}</strong> · {exportPreview.record_count} registro(s)
+              </span>
+              <span className="font-mono-tabular text-[11px]" data-testid="export-preview-sha256" style={{ color: "var(--accent)" }}>
+                SHA-256: {exportPreview.payload_hash_sha256}
+              </span>
+            </div>
+
+            <pre
+              className="font-mono-tabular max-h-56 overflow-auto whitespace-pre-wrap rounded-lg p-3 text-[11px]"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                border: "1px solid var(--border)",
+                color: "var(--text-1)",
+              }}
+            >
+              {exportPreview.payload_minimal}
+            </pre>
+
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => void onConfirmExport(exportPreview.preview_id)}
+              className="btn-primary rounded-lg px-4 py-2 text-xs"
+            >
+              Confirmar exportação
+            </button>
+          </div>
+        )}
+
+        {exportReceipt && (
+          <div
+            className="mt-4 rounded-lg p-3 text-xs"
+            data-testid="export-receipt"
+            style={{
+              backgroundColor: "var(--ok-soft)",
+              border: "1px solid rgba(56, 201, 133, 0.35)",
+              color: "var(--ok)",
+            }}
+          >
+            Exportação concluída ({exportReceipt.format}) · SHA-256:{" "}
+            <span className="font-mono-tabular">{exportReceipt.payload_hash_sha256}</span>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -83,6 +83,18 @@ pub fn run() {
             ipc::privacy_health::health_doctor,
             ipc::privacy_health::settings_get,
             ipc::privacy_health::settings_update,
+            ipc::insights::opportunities_list,
+            ipc::insights::opportunity_review,
+            ipc::insights::trials_record,
+            ipc::insights::trials_summary,
+            ipc::insights::shortcuts_search,
+            ipc::insights::shortcuts_mark_learned,
+            ipc::insights::plans_list,
+            ipc::insights::plans_draft,
+            ipc::insights::plans_discard,
+            ipc::insights::reports_get_weekly_kpis,
+            ipc::insights::export_preview,
+            ipc::insights::export_confirm,
         ])
         .build(tauri::generate_context!())
         .expect("falha ao construir o Second Sight");

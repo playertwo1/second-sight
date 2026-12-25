@@ -2,15 +2,22 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { durationMinutesValue } from "../components/format";
 import { createMockIpcTransport } from "./mockRuntime";
 import type {
+  AutomationPlanDto,
   BackupResultDto,
+  CatalogEntryDto,
   ConsentPreview,
   DashboardSummaryDto,
   DeleteReport,
   DeleteResultDto,
   DeleteScopeDto,
   DoctorReport,
+  ExportFormat,
+  ExportPreviewDto,
+  ExportReceiptDto,
+  FeedbackVerdict,
   IntervalDto,
   IpcTransport,
+  OpportunityDto,
   PrivacyOverviewDto,
   RetentionPolicy,
   SessionActionArgs,
@@ -21,6 +28,10 @@ import type {
   SettingsDto,
   SettingsUpdateDto,
   TrayStatusDto,
+  TrialRecordDto,
+  TrialRecordResponseDto,
+  TrialSummaryDto,
+  WeeklyReportKpisDto,
 } from "./types";
 
 const tauriTransport: IpcTransport = {
@@ -156,4 +167,118 @@ export function settingsGet(): Promise<SettingsDto> {
 
 export function settingsUpdate(patch: SettingsUpdateDto): Promise<SettingsDto> {
   return getTransport().invoke<SettingsDto>("settings_update", { patch });
+}
+
+export function opportunitiesList(sessionId?: string | null): Promise<OpportunityDto[]> {
+  return getTransport().invoke<OpportunityDto[]>("opportunities_list", {
+    sessionId: sessionId ?? null,
+  });
+}
+
+export function opportunityReview(args: {
+  opportunityId: string;
+  verdict: FeedbackVerdict;
+  safeNote?: string | null;
+}): Promise<OpportunityDto> {
+  return getTransport().invoke<OpportunityDto>("opportunity_review", {
+    opportunityId: args.opportunityId,
+    verdict: args.verdict,
+    safeNote: args.safeNote ?? null,
+  });
+}
+
+export function trialsRecord(args: {
+  taskId: string;
+  opportunityId?: string | null;
+  baselineMs: number;
+  alternativeMs: number;
+  comparable: boolean;
+  declaredWeeklyFrequency?: number | null;
+}): Promise<TrialRecordResponseDto> {
+  return getTransport().invoke<TrialRecordResponseDto>("trials_record", {
+    taskId: args.taskId,
+    opportunityId: args.opportunityId ?? null,
+    baselineMs: args.baselineMs,
+    alternativeMs: args.alternativeMs,
+    comparable: args.comparable,
+    declaredWeeklyFrequency: args.declaredWeeklyFrequency ?? null,
+  });
+}
+
+export function trialsSummary(
+  taskId: string,
+  declaredWeeklyFrequency?: number | null,
+): Promise<[TrialRecordDto[], TrialSummaryDto]> {
+  return getTransport().invoke<[TrialRecordDto[], TrialSummaryDto]>("trials_summary", {
+    taskId,
+    declaredWeeklyFrequency: declaredWeeklyFrequency ?? null,
+  });
+}
+
+export function shortcutsSearch(args?: {
+  query?: string | null;
+  appFilter?: string | null;
+}): Promise<CatalogEntryDto[]> {
+  return getTransport().invoke<CatalogEntryDto[]>("shortcuts_search", {
+    query: args?.query ?? null,
+    appFilter: args?.appFilter ?? null,
+  });
+}
+
+export function shortcutsMarkLearned(args: {
+  shortcutId: string;
+  learned: boolean;
+}): Promise<CatalogEntryDto> {
+  return getTransport().invoke<CatalogEntryDto>("shortcuts_mark_learned", {
+    shortcutId: args.shortcutId,
+    learned: args.learned,
+  });
+}
+
+export function plansList(): Promise<AutomationPlanDto[]> {
+  return getTransport().invoke<AutomationPlanDto[]>("plans_list");
+}
+
+export function plansDraft(args: {
+  taskId: string;
+  voluntaryDescription: string;
+  safeTemplateId: string;
+}): Promise<AutomationPlanDto> {
+  return getTransport().invoke<AutomationPlanDto>("plans_draft", {
+    taskId: args.taskId,
+    voluntaryDescription: args.voluntaryDescription,
+    safeTemplateId: args.safeTemplateId,
+  });
+}
+
+export function plansDiscard(planId: string): Promise<boolean> {
+  return getTransport().invoke<boolean>("plans_discard", { planId });
+}
+
+export function reportsGetWeeklyKpis(opportunityIds?: string[]): Promise<WeeklyReportKpisDto> {
+  return getTransport().invoke<WeeklyReportKpisDto>("reports_get_weekly_kpis", {
+    opportunityIds: opportunityIds ?? null,
+  });
+}
+
+export function exportPreview(args: {
+  format: ExportFormat;
+  destination?: string | null;
+  includePlans?: boolean;
+}): Promise<ExportPreviewDto> {
+  return getTransport().invoke<ExportPreviewDto>("export_preview", {
+    format: args.format,
+    destination: args.destination ?? null,
+    includePlans: args.includePlans ?? false,
+  });
+}
+
+export function exportConfirm(args: {
+  previewId: string;
+  requestId: string;
+}): Promise<ExportReceiptDto> {
+  return getTransport().invoke<ExportReceiptDto>("export_confirm", {
+    previewId: args.previewId,
+    requestId: args.requestId,
+  });
 }
