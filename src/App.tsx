@@ -30,6 +30,8 @@ import { ActivityPage } from "./pages/ActivityPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { NewSessionPage } from "./pages/NewSessionPage";
 import { OnboardingPage } from "./pages/OnboardingPage";
+import { PrivacyPage } from "./pages/PrivacyPage";
+import { SettingsPage } from "./pages/SettingsPage";
 
 const INITIAL_SNAPSHOT: SessionSnapshot = {
   schema_version: 1,
@@ -415,6 +417,15 @@ export default function App() {
             onLoadDemo={() => void handleLoadDemo()}
           />
         )}
+        {activeScreen === "privacy" && (
+          <PrivacyPage
+            snapshot={snapshot}
+            busyAction={busyAction}
+            onRevokeSession={() => void handleStop()}
+            onDataChanged={() => void refreshAll()}
+          />
+        )}
+        {activeScreen === "settings" && <SettingsPage />}
       </AppShell>
 
       <CommandPalette

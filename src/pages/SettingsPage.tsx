@@ -1,0 +1,327 @@
+import { useEffect, useState } from "react";
+import { parseIpcError } from "../components/format";
+import { healthDoctor, settingsGet, settingsUpdate } from "../ipc/client";
+import type { DoctorReport, SettingsDto } from "../ipc/types";
+
+const LOCKED_INTEGRATIONS = [
+  {
+    key: "lumen",
+    name: "Lúmen",
+    description: "Integração de agenda/foco mantida fora do MVP.",
+  },
+  {
+    key: "segundamente",
+    name: "Segundamente",
+    description: "Exportação direta para base de conhecimento desativada.",
+  },
+  {
+    key: "command",
+    name: "Command",
+    description: "Sincronização externa de tarefas travada em modo offline.",
+  },
+] as const;
+
+export function SettingsPage() {
+  const [settings, setSettings] = useState<SettingsDto | null>(null);
+  const [doctor, setDoctor] = useState<DoctorReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [doctorBusy, setDoctorBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    settingsGet()
+      .then((next) => {
+        if (!active) return;
+        setSettings(next);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setFeedback({ kind: "error", text: parseIpcError(err) });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSavePatch = async (patch: Parameters<typeof settingsUpdate>[0]) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const updated = await settingsUpdate(patch);
+      setSettings(updated);
+      setFeedback({ kind: "ok", text: "Ajustes locais salvos com segurança." });
+    } catch (err) {
+      setFeedback({ kind: "error", text: parseIpcError(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunDoctor = async () => {
+    setDoctorBusy(true);
+    setFeedback(null);
+    try {
+      const report = await healthDoctor();
+      setDoctor(report);
+    } catch (err) {
+      setFeedback({ kind: "error", text: parseIpcError(err) });
+    } finally {
+      setDoctorBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <header>
+        <p
+          className="font-mono-tabular text-[11px] uppercase tracking-widest"
+          style={{ color: "var(--text-3)" }}
+        >
+          Tela 11 · Ajustes e diagnóstico
+        </p>
+        <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
+          Desempenho, acessibilidade e Doctor
+        </h1>
+        <p className="mt-1.5 max-w-2xl text-sm" style={{ color: "var(--text-2)" }}>
+          Configure limites locais sem rede, mantenha integrações externas travadas no MVP e
+          execute o diagnóstico redigido do sistema.
+        </p>
+      </header>
+
+      {feedback && (
+        <div
+          role={feedback.kind === "error" ? "alert" : "status"}
+          className="rounded-xl px-4 py-3 text-xs"
+          style={{
+            backgroundColor: feedback.kind === "error" ? "var(--danger-soft)" : "var(--ok-soft)",
+            border: `1px solid ${
+              feedback.kind === "error" ? "rgba(229, 107, 111, 0.4)" : "rgba(56, 201, 133, 0.35)"
+            }`,
+            color: feedback.kind === "error" ? "var(--danger)" : "var(--ok)",
+          }}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      <div className="grid gap-5 lg:grid-cols-12">
+        {/* Limites de desempenho/bateria e acessibilidade */}
+        <section className="mica-panel space-y-5 rounded-2xl p-5 lg:col-span-7" aria-label="Preferências locais">
+          <div>
+            <h2 className="font-display text-base font-semibold" style={{ color: "var(--text-1)" }}>
+              Limites de desempenho e bateria
+            </h2>
+            <p className="mt-0.5 text-xs" style={{ color: "var(--text-2)" }}>
+              Operação em CPU sem GPU dedicada (`ADR-001`).
+            </p>
+          </div>
+
+          <div className="space-y-4">
+            <label className="block text-xs" style={{ color: "var(--text-2)" }}>
+              <div className="flex items-center justify-between">
+                <span>Limite máximo de CPU em sessão ativa</span>
+                <span className="font-mono-tabular font-semibold" style={{ color: "var(--text-1)" }}>
+                  {settings?.cpu_limit_pct ?? 5}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={20}
+                value={settings?.cpu_limit_pct ?? 5}
+                disabled={busy || !settings}
+                onChange={(e) => void handleSavePatch({ cpu_limit_pct: Number(e.target.value) })}
+                className="mt-2 w-full accent-[#6C8CFF]"
+              />
+            </label>
+
+            {[
+              {
+                key: "pause_on_battery_saver" as const,
+                label: "Pausar automaticamente em economia de bateria",
+                detail: "Evita impacto térmico ou de autonomia em notebook.",
+                checked: settings?.pause_on_battery_saver ?? true,
+              },
+              {
+                key: "silent_alerts" as const,
+                label: "Alertas silenciosos na bandeja",
+                detail: "Sem pop-ups intrusivos ou sons durante foco.",
+                checked: settings?.silent_alerts ?? true,
+              },
+              {
+                key: "reduced_motion" as const,
+                label: "Movimento reduzido",
+                detail: "Minimiza transições e animações da interface.",
+                checked: settings?.reduced_motion ?? false,
+              },
+              {
+                key: "high_contrast" as const,
+                label: "Alto contraste reforçado",
+                detail: "Aumenta destaque de bordas e estados críticos.",
+                checked: settings?.high_contrast ?? false,
+              },
+            ].map((item) => (
+              <label
+                key={item.key}
+                className="flex cursor-pointer items-center justify-between gap-4 rounded-xl px-3.5 py-3"
+                style={{
+                  backgroundColor: "var(--bg-surface-2)",
+                  border: "1px solid var(--border)",
+                }}
+              >
+                <div>
+                  <p className="text-xs font-medium" style={{ color: "var(--text-1)" }}>
+                    {item.label}
+                  </p>
+                  <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-3)" }}>
+                    {item.detail}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={item.checked}
+                  disabled={busy || !settings}
+                  onChange={(e) => void handleSavePatch({ [item.key]: e.target.checked })}
+                  className="h-4 w-4 accent-[#6C8CFF]"
+                />
+              </label>
+            ))}
+          </div>
+        </section>
+
+        {/* Integrações externas travadas como Desativadas (AC19) */}
+        <section className="mica-panel rounded-2xl p-5 lg:col-span-5" aria-label="Integrações externas">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-semibold" style={{ color: "var(--text-1)" }}>
+                Integrações externas
+              </h2>
+              <p className="mt-0.5 text-xs" style={{ color: "var(--text-2)" }}>
+                Travadas como desativadas no MVP. Zero tokens, zero rede.
+              </p>
+            </div>
+            <span
+              className="font-mono-tabular shrink-0 rounded-md border px-2 py-0.5 text-[10.5px]"
+              style={{
+                borderColor: "var(--border-strong)",
+                color: "var(--text-3)",
+                backgroundColor: "var(--bg-root)",
+              }}
+            >
+              Offline
+            </span>
+          </div>
+
+          <ul className="mt-4 space-y-2.5">
+            {LOCKED_INTEGRATIONS.map((item) => (
+              <li
+                key={item.key}
+                data-testid={`integration-card-${item.key}`}
+                className="flex items-center justify-between gap-3 rounded-xl px-3.5 py-3"
+                style={{
+                  backgroundColor: "var(--bg-surface-2)",
+                  border: "1px solid var(--border)",
+                }}
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold" style={{ color: "var(--text-1)" }}>
+                    {item.name}
+                  </p>
+                  <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-3)" }}>
+                    {item.description}
+                  </p>
+                </div>
+                <span
+                  className="font-mono-tabular shrink-0 rounded-full border px-2.5 py-1 text-[10.5px] font-medium"
+                  style={{
+                    borderColor: "var(--border-strong)",
+                    color: "var(--text-3)",
+                    backgroundColor: "rgba(255, 255, 255, 0.04)",
+                  }}
+                >
+                  Desativadas
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
+
+      {/* Painel Doctor interativo */}
+      <section className="mica-panel rounded-2xl p-5" aria-label="Diagnóstico Doctor">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold" style={{ color: "var(--text-1)" }}>
+              Doctor (diagnóstico redigido)
+            </h2>
+            <p className="mt-0.5 text-xs" style={{ color: "var(--text-2)" }}>
+              Valida Windows 11, modo usuário, SQLite WAL, PolicyEngine, rede 0, tray e feature
+              flags sem expor caminhos, processos ou apps bloqueados.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={doctorBusy}
+            onClick={() => void handleRunDoctor()}
+            className="btn-primary rounded-lg px-4 py-2 text-xs"
+          >
+            {doctorBusy ? "Verificando…" : "Executar diagnóstico"}
+          </button>
+        </div>
+
+        {!doctor ? (
+          <p className="mt-4 text-xs" style={{ color: "var(--text-3)" }}>
+            Clique em “Executar diagnóstico” para rodar as verificações locais.
+          </p>
+        ) : (
+          <div className="mt-4 space-y-2.5" data-testid="doctor-results">
+            <div className="flex items-center gap-2 text-xs">
+              <span style={{ color: "var(--text-3)" }}>Status geral:</span>
+              <span
+                className="font-mono-tabular font-semibold"
+                style={{ color: doctor.all_ok ? "var(--ok)" : "var(--danger)" }}
+              >
+                {doctor.all_ok ? "PASS" : "ATENÇÃO"}
+              </span>
+              <span className="font-mono-tabular text-[11px]" style={{ color: "var(--text-3)" }}>
+                · policy {doctor.policy_version}
+              </span>
+            </div>
+
+            <ul className="grid gap-2 md:grid-cols-2">
+              {doctor.checks.map((check) => (
+                <li
+                  key={check.key}
+                  className="flex items-start justify-between gap-3 rounded-xl px-3.5 py-3"
+                  style={{
+                    backgroundColor: "var(--bg-surface-2)",
+                    border: "1px solid var(--border)",
+                  }}
+                >
+                  <div className="min-w-0">
+                    <p className="font-mono-tabular text-xs font-semibold" style={{ color: "var(--text-1)" }}>
+                      {check.key}
+                    </p>
+                    <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-2)" }}>
+                      {check.detail}
+                    </p>
+                  </div>
+                  <span
+                    className="font-mono-tabular shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                    style={{
+                      backgroundColor: check.ok ? "var(--ok-soft)" : "var(--danger-soft)",
+                      color: check.ok ? "var(--ok)" : "var(--danger)",
+                    }}
+                  >
+                    {check.ok ? "PASS" : "FAIL"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

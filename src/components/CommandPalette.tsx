@@ -80,6 +80,20 @@ function CommandPaletteDialog({
         onSelect: () => onNavigate("activity"),
       },
       {
+        id: "nav-privacy",
+        label: "10 · Privacidade",
+        description: "Retenção, backup local, revogação e exclusão em cascata",
+        group: "Navegação",
+        onSelect: () => onNavigate("privacy"),
+      },
+      {
+        id: "nav-settings",
+        label: "11 · Ajustes e Doctor",
+        description: "Limites de CPU/bateria, integrações desativadas e diagnóstico",
+        group: "Navegação",
+        onSelect: () => onNavigate("settings"),
+      },
+      {
         id: "act-demo",
         label: "Carregar demonstração sintética",
         description: "Semeia fixture local segura para inspecionar telas 02 e 04",
