@@ -1,0 +1,9 @@
+# Guardrails estáticos de privacidade e rede zero (AC19 / AC15 / AGENTS.md).
+# Qualquer uso acidental de sockets de rede ou execução de processos externos
+# em código de produção falha o `cargo clippy -- -D warnings`.
+disallowed-types = [
+    { path = "std::net::TcpStream", reason = "Zero rede no MVP (AC19 / AGENTS.md)." },
+    { path = "std::net::TcpListener", reason = "Zero servidor HTTP/porta local (ADR-001 / AC19)." },
+    { path = "std::net::UdpSocket", reason = "Zero rede no MVP (AC19 / AGENTS.md)." },
+    { path = "std::process::Command", reason = "Proibido executar comandos/scripts externos (AC15 / AGENTS.md)." },
+]

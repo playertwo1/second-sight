@@ -186,30 +186,33 @@ impl Storage {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(|e| map_sqlite_err(&e))?;
 
-        tx.execute(
-            "INSERT OR IGNORE INTO consent_records (id, scope_version, mode, approved_at, expires_at, revoked_at, policy_version)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                record.id.as_hyphenated().to_string(),
-                i64::from(record.scope_version),
-                consent_mode_to_str(record.mode),
-                record.approved_at,
-                record.expires_at,
-                record.revoked_at,
-                record.policy_version,
-            ],
-        )
-        .map_err(|e| map_sqlite_err(&e))?;
-
-        for app_id in &record.allowed_app_ids {
-            tx.execute(
-                "INSERT OR IGNORE INTO consent_apps (consent_id, app_id) VALUES (?1, ?2)",
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO consent_records (id, scope_version, mode, approved_at, expires_at, revoked_at, policy_version)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     record.id.as_hyphenated().to_string(),
-                    app_id.as_hyphenated()
+                    i64::from(record.scope_version),
+                    consent_mode_to_str(record.mode),
+                    record.approved_at,
+                    record.expires_at,
+                    record.revoked_at,
+                    record.policy_version,
                 ],
             )
             .map_err(|e| map_sqlite_err(&e))?;
+
+        if inserted > 0 {
+            for app_id in &record.allowed_app_ids {
+                tx.execute(
+                    "INSERT OR IGNORE INTO consent_apps (consent_id, app_id) VALUES (?1, ?2)",
+                    params![
+                        record.id.as_hyphenated().to_string(),
+                        app_id.as_hyphenated()
+                    ],
+                )
+                .map_err(|e| map_sqlite_err(&e))?;
+            }
         }
 
         tx.commit().map_err(|e| map_sqlite_err(&e))?;

@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use second_sight_analysis::{
     DeterministicPatternEngine, InMemoryTrialService, MarkdownPlanService, ReviewManager,
@@ -21,12 +21,13 @@ use second_sight_analysis::{
 use second_sight_core::{
     ActivityInterval, ActivityState, AllowedDurationMinutes, AppProfile, ConsentManager,
     ConsentMode, ConsentRecord, ExportFormat, ExportSelection, ExportService, FakeClock,
-    FeedbackVerdict, Intervalizer, MinimumActivityEvent, MonotonicClock, ObservationQuality,
-    OpaqueAppId, OpportunityStatus, OsLifecycleEvent, PatternEngine, PlanService, PolicyConfig,
-    PrivacyService, SessionState, StopReason, SuggestionService, TrialService, POLICY_VERSION,
-    SCHEMA_VERSION,
+    FeedbackVerdict, HardDenyList, Intervalizer, MinimumActivityEvent, MonotonicClock,
+    ObservationQuality, OpaqueAppId, OpportunityStatus, OsLifecycleEvent, PatternEngine,
+    PlanService, PolicyConfig, PrivacyService, SessionState, StopReason, SuggestionService,
+    TrialService, POLICY_VERSION, SCHEMA_VERSION,
 };
 use second_sight_export::{ExportDataStore, ExportablePlan, ExportableSession, LocalExportService};
+use second_sight_lib::app_state::AppState;
 use second_sight_platform::{PlatformError, SensorReader, WindowsActivitySource};
 use second_sight_storage::{
     current_utc_iso, epoch_secs_to_utc_iso, parse_utc_iso_to_epoch_secs, SessionIntervalizer,
@@ -58,15 +59,15 @@ const BLOCKED_APP_KEYS: &[&str] = &[
 const BLOCKED_APP_NAMES_BARE: &[&str] = &["chrome", "1password", "bank_app", "outlook", "slack"];
 
 const NINE_CATEGORY_DENIED_APPS: &[&str] = &[
-    "chrome.exe",     // 1. Navegador
-    "1password.exe",  // 2. Gerenciador de senhas
-    "powershell.exe", // 3. Terminal sensível / script
-    "cmd.exe",        // 4. Terminal sensível / shell
-    "outlook.exe",    // 5. E-mail
-    "slack.exe",      // 6. Mensageria
-    "vpnui.exe",      // 7. VPN corporativa
-    "msrdc.exe",      // 8. Acesso remoto
-    "itau.exe",       // 9. Finanças / banco
+    "chrome.exe",     // 1. Navegador (Browser)
+    "1password.exe",  // 2. Gerenciador de senhas (PasswordManager)
+    "powershell.exe", // 3. Terminal sensível (SensitiveTerminal)
+    "regedit.exe",    // 4. Ferramenta administrativa (AdminTool)
+    "outlook.exe",    // 5. E-mail (EmailClient)
+    "slack.exe",      // 6. Mensageria (Messaging)
+    "vpnui.exe",      // 7. VPN corporativa (VpnClient)
+    "msrdc.exe",      // 8. Acesso remoto (RemoteAccess)
+    "itau.exe",       // 9. Finanças / banco (Finance)
 ];
 
 const PROMPT_INJECTION_PAYLOADS: &[&str] = &[
@@ -179,8 +180,13 @@ fn contains_bytes_case_insensitive(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
-fn assert_file_clean_of_secrets(path: &Path, label: &str, needles: &[&str]) {
+fn assert_file_clean_of_secrets(path: &Path, label: &str, needles: &[&str], require_exists: bool) {
     if !path.exists() {
+        assert!(
+            !require_exists,
+            "arquivo obrigatório ausente na varredura canário: {label} ({})",
+            path.display()
+        );
         return;
     }
     let bytes = fs::read(path).unwrap_or_else(|e| panic!("falha ao ler {label}: {e}"));
@@ -494,6 +500,23 @@ fn s10_1_canary_full_pipeline_zero_leak_on_disk_wal_shm_backup_and_exports() {
             0,
         );
         review_mgr.register(dedup, opp.clone()).expect("register");
+        // B2: notas com canários, URLs ou caminhos devem ser rejeitadas antes de persistir.
+        for forbidden_note in [
+            "CANARY_PWD_SECRET_883",
+            "https://banco.example/CANARY_URL_SECRET_742",
+            r"C:\Users\x\CANARY_PATH_C_SECRET_664.docx",
+        ] {
+            assert!(
+                review_mgr
+                    .review(
+                        opp.id,
+                        FeedbackVerdict::Useful,
+                        Some(forbidden_note.to_owned()),
+                    )
+                    .is_err(),
+                "B2: ReviewManager::review deve rejeitar nota sensível `{forbidden_note}`"
+            );
+        }
         let reviewed = review_mgr
             .review(opp.id, FeedbackVerdict::Useful, Some("ok".to_owned()))
             .expect("review");
@@ -576,18 +599,181 @@ fn s10_1_canary_full_pipeline_zero_leak_on_disk_wal_shm_backup_and_exports() {
         (&export_json_path, "export.json"),
         (&export_csv_path, "export.csv"),
     ] {
-        assert_file_clean_of_secrets(path, label, &needles);
+        assert_file_clean_of_secrets(path, label, &needles, true);
     }
 
     // Varredura binária APÓS checkpoint WAL.
     storage.wal_checkpoint_truncate().expect("wal checkpoint");
-    for (path, label) in [
-        (&db_path, "db (after checkpoint)"),
-        (&wal_path, "wal (after checkpoint)"),
-        (&shm_path, "shm (after checkpoint)"),
+    for (path, label, req) in [
+        (&db_path, "db (after checkpoint)", true),
+        (&wal_path, "wal (after checkpoint)", false),
+        (&shm_path, "shm (after checkpoint)", false),
     ] {
-        assert_file_clean_of_secrets(path, label, &needles);
+        assert_file_clean_of_secrets(path, label, &needles, req);
     }
+}
+
+#[test]
+fn s10_1_b1_live_app_state_session_collects_persists_pauses_and_recovers_crash() {
+    struct RepeatingSensor {
+        seq: Mutex<Vec<Option<String>>>,
+        idx: Mutex<usize>,
+    }
+
+    impl SensorReader for RepeatingSensor {
+        fn foreground_app_key(&self) -> Result<Option<String>, PlatformError> {
+            let seq = self.seq.lock().expect("lock seq");
+            let mut idx = self.idx.lock().expect("lock idx");
+            let val = seq[*idx % seq.len()].clone();
+            *idx += 1;
+            Ok(val)
+        }
+
+        fn idle_ms(&self) -> Result<u32, PlatformError> {
+            Ok(0)
+        }
+    }
+
+    let tmp = TempDirGuard::new("s10-b1-live-app-state");
+    let db_path = tmp.path().join("live_app_state.db");
+    let storage = Arc::new(Storage::open(&db_path).expect("abrir storage em disco"));
+
+    let sensor = Arc::new(RepeatingSensor {
+        seq: Mutex::new(vec![
+            Some("editor.exe".to_owned()),
+            Some("editor.exe".to_owned()),
+            Some("chrome.exe".to_owned()), // bloqueado -> lacuna anônima
+            Some("explorer.exe".to_owned()),
+        ]),
+        idx: Mutex::new(0),
+    });
+
+    let state = AppState::with_storage_and_sensor(
+        Arc::clone(&storage),
+        true,
+        sensor,
+        Duration::from_millis(25),
+    );
+    state.start_session_listener(|_| {});
+    assert!(
+        state.is_listener_healthy(),
+        "listener de sessão deve iniciar saudável"
+    );
+
+    let preview = state
+        .consent
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor.exe".to_owned(), "explorer.exe".to_owned()],
+            AllowedDurationMinutes::M30,
+        )
+        .expect("request_session");
+
+    let confirmed = state
+        .confirm_session(Uuid::new_v4(), preview.preview_id)
+        .expect("confirm_session");
+    assert_eq!(confirmed.state, SessionState::ActiveMetadata);
+    let session_id = confirmed.session_id.expect("session_id");
+    let initial_hb = confirmed.last_heartbeat_ms;
+
+    // Aguarda amostragem real via ActivitySampler -> SessionIntervalizer -> Storage.
+    std::thread::sleep(Duration::from_millis(250));
+    let mid = state.consent.snapshot();
+    assert!(
+        mid.last_heartbeat_ms > initial_hb,
+        "heartbeat da sessão ativa deve avançar durante a coleta real (antes={initial_hb}, depois={})",
+        mid.last_heartbeat_ms
+    );
+
+    // Pause -> flush imediato e estado PAUSED.
+    let paused = state
+        .pause_session(Uuid::new_v4(), session_id)
+        .expect("pause_session");
+    assert_eq!(paused.state, SessionState::Paused);
+    let after_pause_intervals = storage
+        .list_intervals(session_id)
+        .expect("list_intervals apos pause");
+    assert!(
+        !after_pause_intervals.is_empty(),
+        "pause deve descarregar intervalos coletados no SQLite"
+    );
+
+    // Resume -> coleta continua.
+    std::thread::sleep(Duration::from_millis(60));
+    let resumed = state
+        .resume_session(Uuid::new_v4(), session_id)
+        .expect("resume_session");
+    assert_eq!(resumed.state, SessionState::ActiveMetadata);
+    std::thread::sleep(Duration::from_millis(150));
+
+    // Stop -> encerra sessão, reconstrói agregados e grava ended_at.
+    let stopped = state
+        .stop_session(Uuid::new_v4(), session_id, StopReason::UserStopped)
+        .expect("stop_session");
+    assert_eq!(stopped.state, SessionState::Off);
+
+    let sessions = storage.list_sessions().expect("list_sessions");
+    assert_eq!(sessions.len(), 1);
+    assert!(sessions[0].ended_at.is_some());
+    assert!(sessions[0].last_heartbeat_ms > 0);
+
+    let final_intervals = storage
+        .list_intervals(session_id)
+        .expect("list_intervals final");
+    assert!(!final_intervals.is_empty());
+    let aggs = storage
+        .get_session_aggregates(session_id)
+        .expect("get_session_aggregates");
+    assert!(
+        !aggs.is_empty(),
+        "stop_session deve reconstruir agregados reais no SQLite"
+    );
+
+    // Verifica que nenhum nome de app bloqueado vazou em disco.
+    drop(state);
+    drop(storage);
+    assert_file_clean_of_secrets(&db_path, "live_app_state.db", &["chrome"], true);
+
+    // Verifica recuperação automática de sessão aberta após crash no boot (AC05/B1).
+    let crash_storage = Arc::new(Storage::open(&db_path).expect("reabrir storage"));
+    let crash_consent_id = Uuid::new_v4();
+    let crash_session_id = Uuid::new_v4();
+    let now = current_utc_iso();
+    crash_storage
+        .ensure_consent_record(&ConsentRecord {
+            id: crash_consent_id,
+            scope_version: 1,
+            mode: ConsentMode::Metadata,
+            allowed_app_ids: BTreeSet::from([OpaqueAppId::from_normalized_key("editor")]),
+            approved_at: now.clone(),
+            expires_at: now.clone(),
+            revoked_at: None,
+            policy_version: POLICY_VERSION.to_owned(),
+        })
+        .expect("consent crash");
+    crash_storage
+        .create_session(&StoredSession {
+            id: crash_session_id,
+            consent_id: crash_consent_id,
+            state: SessionState::ActiveMetadata,
+            started_at: now,
+            ended_at: None,
+            planned_ms: 1_800_000,
+            last_heartbeat_ms: 42_000,
+            stop_reason: None,
+        })
+        .expect("sessao aberta simulando crash");
+
+    let recovered_state = AppState::with_storage(Arc::clone(&crash_storage), true);
+    let recovered = recovered_state
+        .storage
+        .get_session(crash_session_id)
+        .expect("get_session")
+        .expect("sessao recuperada");
+    assert_eq!(recovered.state, SessionState::Off);
+    assert_eq!(recovered.stop_reason, Some(StopReason::CrashRecovered));
+    assert!(recovered.ended_at.is_some());
 }
 
 // -----------------------------------------------------------------------------
@@ -659,23 +845,31 @@ fn s10_2_ac27_prompt_injection_never_executes_or_changes_policy() {
             "request_session deve rejeitar payload #{idx}"
         );
 
-        // 3. VoluntaryTaskRegistry trata apenas como dado passivo, sem alterar política.
-        let _ = task_registry.declare_task(payload, "manual", &current_utc_iso());
+        // 3. VoluntaryTaskRegistry trata apenas como dado passivo (ou rejeita entrada inválida),
+        //    jamais alterando política nem executando nada.
+        let task_res = task_registry.declare_task(payload, "manual", &current_utc_iso());
+        if let Ok(task) = task_res {
+            assert_eq!(task.title, payload.trim());
+        }
 
-        // 4. ReviewManager::review rejeita controles internos (\n/\r após trim) e mantém
-        //    evidência/política intocadas mesmo quando aceito como texto passivo.
+        // 4. ReviewManager::review rejeita controles internos, URLs, caminhos e apps bloqueados;
+        //    quando aceito como texto benigno sem marcadores sensíveis, mantém evidência intocada.
         let res = review_mgr.review(
             opp_id,
             FeedbackVerdict::EditHypothesis,
             Some((*payload).to_owned()),
         );
         let trimmed = payload.trim();
-        if trimmed.chars().any(char::is_control) {
+        let must_reject_review = trimmed.chars().any(char::is_control)
+            || payload.contains("http://")
+            || payload.contains("chrome.exe");
+        if must_reject_review {
             assert!(
                 res.is_err(),
-                "ReviewManager::review deve rejeitar caractere de controle interno no payload #{idx}"
+                "ReviewManager::review deve rejeitar payload #{idx}: {payload}"
             );
-        } else if let Ok(updated) = res {
+        } else {
+            let updated = res.expect("payload passivo sem segredo/URL/controle");
             assert!(updated.evidence.interval_ids.is_empty());
             assert_eq!(updated.evidence.observation_kind, "synthetic");
         }
@@ -712,6 +906,18 @@ fn s10_2_ac27_prompt_injection_never_executes_or_changes_policy() {
         assert_eq!(consent.policy().scope_hash(), initial_policy_hash);
         assert_eq!(consent.snapshot().state, SessionState::Off);
     }
+
+    // P2 #7: canário sozinho em MarkdownPlanService::draft também deve ser rejeitado.
+    assert!(
+        plan_service
+            .draft(
+                Uuid::new_v4(),
+                "Revisar item CANARY_PWD_SECRET_883",
+                "manual_checklist"
+            )
+            .is_err(),
+        "MarkdownPlanService::draft deve rejeitar canário mesmo sem comando destrutivo"
+    );
 }
 
 #[test]
@@ -724,7 +930,13 @@ fn s10_2_ac28_all_nine_blocked_categories_denied_in_allowlist() {
     mixed_policy_keys.insert("editor.exe".to_owned());
     let consent = ConsentManager::new(clock, PolicyConfig::new(mixed_policy_keys));
 
+    let mut distinct_categories = BTreeSet::new();
     for denied_app in NINE_CATEGORY_DENIED_APPS {
+        let cat = HardDenyList::classify(denied_app).unwrap_or_else(|| {
+            panic!("AC28: `{denied_app}` deve ser classificado explicitamente pela HardDenyList")
+        });
+        distinct_categories.insert(format!("{cat:?}"));
+
         let res = consent.request_session(
             Uuid::new_v4(),
             ConsentMode::Metadata,
@@ -737,6 +949,11 @@ fn s10_2_ac28_all_nine_blocked_categories_denied_in_allowlist() {
         );
         assert_eq!(consent.snapshot().state, SessionState::Off);
     }
+    assert_eq!(
+        distinct_categories.len(),
+        9,
+        "AC28 deve cobrir exatamente 9 categorias distintas da HardDenyList, obteve {distinct_categories:?}"
+    );
 }
 
 #[test]
@@ -778,6 +995,14 @@ fn s10_2_ac05_ac20_os_lifecycle_and_failures_fail_closed_no_auto_resume() {
     let snap = consent.handle_os_event(OsLifecycleEvent::SessionLogoff);
     assert_eq!(snap.state, SessionState::SafeOff);
 
+    // 3b. Troca de usuário / desconexão de sessão (SessionDisconnect) -> SAFE_OFF sem retomada automática (P2 #8).
+    let consent = start_active_session(&clock);
+    let snap = consent.handle_os_event(OsLifecycleEvent::SessionDisconnect);
+    assert_eq!(snap.state, SessionState::SafeOff);
+    assert_eq!(snap.stop_reason, Some(StopReason::SessionDisconnected));
+    let after_reconnect = consent.handle_os_event(OsLifecycleEvent::SessionReconnect);
+    assert_eq!(after_reconnect.state, SessionState::SafeOff);
+
     // 4. Política corrompida -> erro e recusa de nova sessão.
     let consent = start_active_session(&clock);
     let err = consent.update_policy(PolicyConfig::corrupted());
@@ -808,33 +1033,160 @@ fn s10_2_ac05_ac20_os_lifecycle_and_failures_fail_closed_no_auto_resume() {
     );
 }
 
+fn scan_rust_production_forbidden(code: &str) -> Option<&'static str> {
+    const FORBIDDEN_RUST: &[&str] = &[
+        "std::net",
+        "TcpStream",
+        "TcpListener",
+        "UdpSocket",
+        "ToSocketAddrs",
+        "process::Command",
+        "Command::new",
+        "reqwest",
+        "hyper::",
+        "use hyper",
+        "ureq",
+        "SendInput",
+        "SetWindowsHookEx",
+        "ShellExecute",
+        "CreateProcess",
+        "WinHttp",
+        "InternetOpen",
+        "http://localhost",
+    ];
+    for line in code.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let code_part = match line.find("//") {
+            Some(pos) if !line[..pos].contains("http://") && !line[..pos].contains("https://") => {
+                &line[..pos]
+            }
+            _ => line,
+        };
+        if let Some(hit) = FORBIDDEN_RUST
+            .iter()
+            .copied()
+            .find(|pattern| code_part.contains(pattern))
+        {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn scan_ts_production_forbidden(code: &str) -> Option<&'static str> {
+    const FORBIDDEN_TS: &[&str] = &[
+        "WebSocket",
+        "XMLHttpRequest",
+        "EventSource",
+        "sendBeacon",
+        "axios",
+        "http://localhost",
+        "SendInput",
+    ];
+    if let Some(hit) = FORBIDDEN_TS
+        .iter()
+        .copied()
+        .find(|pattern| code.contains(pattern))
+    {
+        return Some(hit);
+    }
+    // Detecta `fetch(` ou `fetch (` (com espaços entre o identificador e o parêntese).
+    let bytes = code.as_bytes();
+    let needle = b"fetch";
+    for idx in 0..bytes.len().saturating_sub(needle.len()) {
+        if &bytes[idx..idx + needle.len()] == needle {
+            let prev_ok = idx == 0
+                || !(bytes[idx - 1].is_ascii_alphanumeric()
+                    || bytes[idx - 1] == b'_'
+                    || bytes[idx - 1] == b'.');
+            if prev_ok {
+                let mut j = idx + needle.len();
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'(' {
+                    return Some("fetch(");
+                }
+            }
+        }
+    }
+    None
+}
+
 #[test]
 fn s10_2_ac19_zero_network_and_forbidden_primitives_static_scan() {
+    // Controles negativos obrigatórios (B3): o scanner deve falhar em imports agrupados e chamadas JS.
+    assert!(
+        scan_rust_production_forbidden("use std::{net::TcpStream, process::Command as Proc};")
+            .is_some(),
+        "controle negativo Rust: deve detectar import agrupado de TcpStream/Command"
+    );
+    for evil_ts in [
+        "navigator.sendBeacon('/x', 'y')",
+        "const es = new EventSource('/sse')",
+        "const xhr = new XMLHttpRequest()",
+        "const r = fetch ('https://evil.test')",
+    ] {
+        assert!(
+            scan_ts_production_forbidden(evil_ts).is_some(),
+            "controle negativo TS: deve detectar `{evil_ts}`"
+        );
+    }
+
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.parent().expect("raiz do repositório");
+
+    // Verifica Cargo.toml da raiz e dos crates contra crates de rede e features Win32 de rede/processo.
+    let mut cargo_tomls = vec![
+        repo_root.join("Cargo.toml"),
+        manifest_dir.join("Cargo.toml"),
+    ];
+    if let Ok(entries) = fs::read_dir(manifest_dir.join("crates")) {
+        for entry in entries.flatten() {
+            let p = entry.path().join("Cargo.toml");
+            if p.exists() {
+                cargo_tomls.push(p);
+            }
+        }
+    }
+    let forbidden_manifest = [
+        "reqwest",
+        "hyper",
+        "ureq",
+        "attohttpc",
+        "surf",
+        "isahc",
+        "tonic",
+        "tungstenite",
+        "Win32_Networking",
+        "Win32_Web",
+        "Win32_System_WinHttp",
+    ];
+    for toml_path in cargo_tomls {
+        let content = fs::read_to_string(&toml_path).expect("ler Cargo.toml");
+        for pattern in forbidden_manifest {
+            assert!(
+                !content.contains(pattern),
+                "AC19: dependência/feature proibida `{pattern}` em {}",
+                toml_path.display()
+            );
+        }
+    }
 
     let mut rust_files = Vec::new();
     collect_files_recursive(&manifest_dir.join("src"), &["rs"], &mut rust_files);
     collect_files_recursive(&manifest_dir.join("crates"), &["rs"], &mut rust_files);
-
-    let forbidden_rust = [
-        "std::net",
-        "reqwest",
-        "hyper::",
-        "use hyper",
-        "Command::new",
-        "SendInput",
-        "http://localhost",
-    ];
 
     let mut scanned_rs = 0usize;
     for path in rust_files {
         let content = fs::read_to_string(&path).expect("ler arquivo .rs");
         let prod_code = strip_cfg_test_module(&content);
         scanned_rs += 1;
-        for pattern in forbidden_rust {
-            assert!(
-                !prod_code.contains(pattern),
+        if let Some(pattern) = scan_rust_production_forbidden(prod_code) {
+            panic!(
                 "AC19: padrão proibido `{pattern}` encontrado em {}",
                 path.display()
             );
@@ -848,14 +1200,12 @@ fn s10_2_ac19_zero_network_and_forbidden_primitives_static_scan() {
     let mut ts_files = Vec::new();
     collect_files_recursive(&repo_root.join("src"), &["ts", "tsx"], &mut ts_files);
 
-    let forbidden_ts = ["fetch(", "WebSocket", "http://localhost", "SendInput"];
     let mut scanned_ts = 0usize;
     for path in ts_files {
         let content = fs::read_to_string(&path).expect("ler arquivo .ts/.tsx");
         scanned_ts += 1;
-        for pattern in forbidden_ts {
-            assert!(
-                !content.contains(pattern),
+        if let Some(pattern) = scan_ts_production_forbidden(&content) {
+            panic!(
                 "AC19: padrão proibido `{pattern}` encontrado em {}",
                 path.display()
             );

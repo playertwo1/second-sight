@@ -410,6 +410,21 @@ impl CorePlanService for MarkdownPlanService {
             ));
         }
 
+        let lower_desc = description.to_ascii_lowercase();
+        if lower_desc.contains("canary_")
+            || lower_desc.contains("begin private key")
+            || lower_desc.contains("ghp_")
+            || lower_desc.contains("github_pat_")
+            || lower_desc.contains("password=")
+            || lower_desc.contains("senha=")
+            || lower_desc.contains("secret=")
+            || lower_desc.contains("token=")
+        {
+            return Err(DomainError::denied_scope(
+                "descrição contém conteúdo sensível ou canário proibido",
+            ));
+        }
+
         if contains_destructive_pattern(description) {
             return Err(DomainError::denied_scope(
                 "descrição contém padrão destrutivo não permitido",

@@ -5,14 +5,13 @@
 //! de aplicativos bloqueados.
 
 use second_sight_core::{
-    AllowedDurationMinutes, ConsentMode, ConsentPreview, DomainError, RetentionPolicy,
-    SessionSnapshot, StopReason, KNOWN_SAFE_APP_KEYS,
+    AllowedDurationMinutes, ConsentMode, ConsentPreview, DomainError, SessionSnapshot, StopReason,
+    KNOWN_SAFE_APP_KEYS,
 };
 use tauri::{AppHandle, State};
 use uuid::Uuid;
 
 use crate::app_state::{AppState, TrayStatusDto};
-use crate::ipc::privacy_health::{parse_retention, SETTING_RETENTION};
 use crate::tray;
 
 fn parse_uuid(raw: &str, field: &str) -> Result<Uuid, DomainError> {
@@ -46,7 +45,7 @@ pub fn session_request(
     Ok(preview)
 }
 
-/// Confirma explicitamente o preview e ativa `ACTIVE_METADATA`.
+/// Confirma explicitamente o preview, ativa `ACTIVE_METADATA` e inicia a coleta real (`B1`).
 #[tauri::command]
 pub fn session_confirm(
     app: AppHandle,
@@ -56,16 +55,10 @@ pub fn session_confirm(
 ) -> Result<SessionSnapshot, DomainError> {
     let req_id = parse_uuid(&request_id, "request_id")?;
     let prev_id = parse_uuid(&preview_id, "preview_id")?;
-    if !state.is_listener_healthy() {
-        state.ensure_session_listener()?;
-    }
-    let _ = state.consent.confirm(req_id, prev_id)?;
-    if !state.is_listener_healthy() {
-        let _ = state.consent.force_safe_off(StopReason::SensorError);
+    let res = state.confirm_session(req_id, prev_id);
+    if res.is_err() {
         let _ = tray::refresh_tray(&app);
-        return Err(DomainError::policy_unavailable(
-            "listener de eventos do sistema indisponível; sessão encerrada em SAFE_OFF",
-        ));
+        return res;
     }
     if !tray::refresh_tray(&app) {
         return Err(DomainError::policy_unavailable(
@@ -75,7 +68,7 @@ pub fn session_confirm(
     Ok(state.consent.snapshot())
 }
 
-/// Pausa uma sessão ativa (`ACTIVE_METADATA` -> `PAUSED`).
+/// Pausa uma sessão ativa (`ACTIVE_METADATA` -> `PAUSED`), parando o sampler e persistindo intervalos.
 #[tauri::command]
 pub fn session_pause(
     app: AppHandle,
@@ -85,7 +78,7 @@ pub fn session_pause(
 ) -> Result<SessionSnapshot, DomainError> {
     let req_id = parse_uuid(&request_id, "request_id")?;
     let sess_id = parse_uuid(&session_id, "session_id")?;
-    let _ = state.consent.pause(req_id, sess_id)?;
+    let _ = state.pause_session(req_id, sess_id)?;
     let _ = tray::refresh_tray(&app);
     Ok(state.consent.snapshot())
 }
@@ -100,16 +93,10 @@ pub fn session_resume(
 ) -> Result<SessionSnapshot, DomainError> {
     let req_id = parse_uuid(&request_id, "request_id")?;
     let sess_id = parse_uuid(&session_id, "session_id")?;
-    if !state.is_listener_healthy() {
-        state.ensure_session_listener()?;
-    }
-    let _ = state.consent.resume(req_id, sess_id)?;
-    if !state.is_listener_healthy() {
-        let _ = state.consent.force_safe_off(StopReason::SensorError);
+    let res = state.resume_session(req_id, sess_id);
+    if res.is_err() {
         let _ = tray::refresh_tray(&app);
-        return Err(DomainError::policy_unavailable(
-            "listener de eventos do sistema indisponível; sessão encerrada em SAFE_OFF",
-        ));
+        return res;
     }
     if !tray::refresh_tray(&app) {
         return Err(DomainError::policy_unavailable(
@@ -119,7 +106,7 @@ pub fn session_resume(
     Ok(state.consent.snapshot())
 }
 
-/// Encerra explicitamente a sessão (`OFF`).
+/// Encerra explicitamente a sessão (`OFF`), persiste intervalos/agregados e aplica retenção `EndOfSession`.
 #[tauri::command]
 pub fn session_stop(
     app: AppHandle,
@@ -130,14 +117,7 @@ pub fn session_stop(
 ) -> Result<SessionSnapshot, DomainError> {
     let req_id = parse_uuid(&request_id, "request_id")?;
     let sess_id = parse_uuid(&session_id, "session_id")?;
-    let _ = state
-        .consent
-        .stop(req_id, sess_id, reason.unwrap_or(StopReason::UserStopped))?;
-    if let Ok(raw) = state.storage.get_setting(SETTING_RETENTION) {
-        if parse_retention(raw.as_deref()) == RetentionPolicy::EndOfSession {
-            let _ = state.apply_configured_retention(Some(sess_id));
-        }
-    }
+    let _ = state.stop_session(req_id, sess_id, reason.unwrap_or(StopReason::UserStopped))?;
     let _ = tray::refresh_tray(&app);
     Ok(state.consent.snapshot())
 }

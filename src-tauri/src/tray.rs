@@ -111,7 +111,7 @@ fn pause_from_tray(app: &AppHandle) {
     let snapshot = state.consent.snapshot();
     if snapshot.state == SessionState::ActiveMetadata {
         if let Some(session_id) = snapshot.session_id {
-            let _ = state.consent.pause(Uuid::new_v4(), session_id);
+            let _ = state.pause_session(Uuid::new_v4(), session_id);
         }
     }
     let _ = refresh_tray(app);
@@ -123,15 +123,11 @@ fn stop_from_tray(app: &AppHandle) {
     match snapshot.state {
         SessionState::ActiveMetadata | SessionState::Paused => {
             if let Some(session_id) = snapshot.session_id {
-                let _ = state
-                    .consent
-                    .stop(Uuid::new_v4(), session_id, StopReason::UserStopped);
+                let _ = state.stop_session(Uuid::new_v4(), session_id, StopReason::UserStopped);
             }
         }
         SessionState::ConsentPending => {
-            let _ = state
-                .consent
-                .stop(Uuid::new_v4(), Uuid::nil(), StopReason::UserStopped);
+            let _ = state.stop_session(Uuid::new_v4(), Uuid::nil(), StopReason::UserStopped);
         }
         _ => {}
     }

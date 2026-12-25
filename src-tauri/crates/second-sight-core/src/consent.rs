@@ -822,6 +822,20 @@ impl<C: MonotonicClock> ConsentManager<C> {
         Ok(snapshot)
     }
 
+    /// Atualiza `last_heartbeat_ms` da sessão ativa sem alterar estado nem política.
+    pub fn record_heartbeat(&self, session_id: Uuid) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if inner.snapshot.state == SessionState::ActiveMetadata
+                && inner.snapshot.session_id == Some(session_id)
+            {
+                let now = self.clock.now_ms();
+                if now > inner.snapshot.last_heartbeat_ms {
+                    inner.snapshot.last_heartbeat_ms = now;
+                }
+            }
+        }
+    }
+
     /// Verifica expiração monotônica de sessão ou preview pendente e encerra para `OFF`.
     #[must_use]
     pub fn tick_expiration(&self) -> Option<SessionSnapshot> {

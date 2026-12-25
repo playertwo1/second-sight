@@ -22,6 +22,13 @@ export default tseslint.config(
     rules: {
       ...reactHooks.configs.recommended.rules,
       "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
+      "no-restricted-globals": [
+        "error",
+        { name: "fetch", message: "Zero rede no frontend (AC19): use IPC Tauri local." },
+        { name: "XMLHttpRequest", message: "Zero rede no frontend (AC19): use IPC Tauri local." },
+        { name: "WebSocket", message: "Zero rede no frontend (AC19): use IPC Tauri local." },
+        { name: "EventSource", message: "Zero rede no frontend (AC19): use IPC Tauri local." },
+      ],
     },
   },
   {

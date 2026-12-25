@@ -4,7 +4,7 @@
 //! e checagem de saúde do indicador passa pelo [`ConsentManager`] em Rust.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -14,13 +14,17 @@ use second_sight_analysis::{
     InMemoryTrialService, MarkdownPlanService, ReviewManager,
 };
 use second_sight_core::{
-    AutomationPlan, ConsentManager, DeleteReport, DeleteScope, DomainError, MonotonicClock,
-    Opportunity, OpportunityConfidence, OpportunityEvidence, OpportunityStatus, OsLifecycleEvent,
-    PolicyConfig, RetentionPolicy, SessionSnapshot, SessionState, StopReason, SystemMonotonicClock,
+    AppProfile, AutomationPlan, ConsentManager, ConsentMode, ConsentRecord, DeleteReport,
+    DeleteScope, DomainError, Intervalizer, MonotonicClock, OpaqueAppId, Opportunity,
+    OpportunityConfidence, OpportunityEvidence, OpportunityStatus, OsLifecycleEvent, PolicyConfig,
+    RetentionPolicy, SessionSnapshot, SessionState, StopReason, SystemMonotonicClock,
     KNOWN_SAFE_APP_KEYS, SCHEMA_VERSION,
 };
-use second_sight_platform::{to_lifecycle_event, SessionEventListener};
-use second_sight_storage::{current_utc_iso, Storage};
+use second_sight_platform::{
+    to_lifecycle_event, ActivitySampler, SensorReader, SessionEventListener, WindowsActivitySource,
+    WindowsSensor,
+};
+use second_sight_storage::{current_utc_iso, SessionIntervalizer, Storage, StoredSession};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -33,6 +37,16 @@ struct ListenerSlot {
     generation: u64,
     listener: Option<SessionEventListener>,
 }
+
+struct LiveSessionState {
+    session_id: Uuid,
+    intervalizer: Arc<Mutex<SessionIntervalizer>>,
+    last_end_ms: Arc<AtomicU64>,
+    source: Arc<WindowsActivitySource<SharedClock>>,
+    sampler: Option<ActivitySampler>,
+}
+
+const DEFAULT_SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 
 struct WatchdogHandle {
     stop_signal: Arc<(Mutex<bool>, Condvar)>,
@@ -109,6 +123,51 @@ where
     })
 }
 
+fn finalize_live_session_shared(
+    live_session: &Mutex<Option<LiveSessionState>>,
+    storage: &Storage,
+    pending_exports: &Mutex<PendingExportQueue>,
+    final_state: SessionState,
+    stop_reason: StopReason,
+) {
+    let taken = live_session.lock().ok().and_then(|mut guard| guard.take());
+    let Some(mut live) = taken else {
+        return;
+    };
+    if let Some(mut sampler) = live.sampler.take() {
+        sampler.stop();
+    }
+    if let Ok(mut iv) = live.intervalizer.lock() {
+        let end_ms = live.last_end_ms.load(Ordering::Acquire);
+        let flushed = iv.flush(live.session_id, end_ms);
+        if !flushed.is_empty() {
+            let _ = storage.insert_intervals(&flushed);
+        }
+    }
+    let _ = storage.rebuild_session_aggregates(live.session_id);
+    let now_iso = current_utc_iso();
+    let _ = storage.close_session(live.session_id, final_state, &now_iso, stop_reason);
+    if let Ok(raw) = storage.get_setting(SETTING_RETENTION) {
+        if parse_retention(raw.as_deref()) == RetentionPolicy::EndOfSession {
+            if let Ok(rep) = storage.apply_retention(
+                RetentionPolicy::EndOfSession,
+                &now_iso,
+                Some(live.session_id),
+            ) {
+                if rep.deleted_sessions > 0
+                    || rep.deleted_intervals > 0
+                    || rep.deleted_aggregates > 0
+                    || rep.deleted_opportunities > 0
+                {
+                    if let Ok(mut pending) = pending_exports.lock() {
+                        pending.clear();
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn handle_listener_fatal_shared(
     generation: u64,
     listener_slot: &Mutex<ListenerSlot>,
@@ -182,8 +241,11 @@ pub struct AppState {
     pub trial_service: Mutex<InMemoryTrialService>,
     pub plan_service: Arc<MarkdownPlanService>,
     pub plans_store: Mutex<Vec<AutomationPlan>>,
-    pub(crate) pending_exports: Mutex<PendingExportQueue>,
+    pub(crate) pending_exports: Arc<Mutex<PendingExportQueue>>,
     pub opp_sessions: Mutex<BTreeMap<Uuid, Uuid>>,
+    sensor: Arc<dyn SensorReader + Send + Sync>,
+    sample_interval: Duration,
+    live_session: Arc<Mutex<Option<LiveSessionState>>>,
     listener: Arc<Mutex<ListenerSlot>>,
     listener_healthy: Arc<AtomicBool>,
     on_event_cb: Mutex<Option<SessionEventCallback>>,
@@ -203,6 +265,13 @@ impl Default for AppState {
 impl Drop for AppState {
     fn drop(&mut self) {
         self.quitting.store(true, Ordering::Release);
+        finalize_live_session_shared(
+            &self.live_session,
+            &self.storage,
+            &self.pending_exports,
+            SessionState::Off,
+            StopReason::UserStopped,
+        );
         self.stop_watchdog();
         self.stop_listener();
     }
@@ -237,10 +306,27 @@ impl AppState {
     }
 
     /// Inicializa o estado com uma instância explícita de [`Storage`],
-    /// aplicando retenção automática configurada (`AC18`/`AC22`) e
-    /// reidratando revisões/feedback persistidos (`AC12`).
+    /// recuperando sessões abertas após crash (`AC05`), aplicando retenção
+    /// automática configurada (`AC18`/`AC22`) e reidratando revisões persistidas (`AC12`).
     #[must_use]
     pub fn with_storage(storage: Arc<Storage>, storage_is_file_backed: bool) -> Self {
+        Self::with_storage_and_sensor(
+            storage,
+            storage_is_file_backed,
+            Arc::new(WindowsSensor),
+            DEFAULT_SAMPLE_INTERVAL,
+        )
+    }
+
+    /// Inicializa o estado com [`Storage`] e [`SensorReader`] injetáveis (usado em
+    /// testes E2E reais sobre `AppState` sem depender da janela ativa do desktop).
+    #[must_use]
+    pub fn with_storage_and_sensor(
+        storage: Arc<Storage>,
+        storage_is_file_backed: bool,
+        sensor: Arc<dyn SensorReader + Send + Sync>,
+        sample_interval: Duration,
+    ) -> Self {
         let (shared_clock, clock) = SharedClock::new();
         let allowed_keys: BTreeSet<String> = KNOWN_SAFE_APP_KEYS
             .iter()
@@ -260,8 +346,11 @@ impl AppState {
             trial_service: Mutex::new(InMemoryTrialService::new()),
             plan_service: Arc::new(MarkdownPlanService::new()),
             plans_store: Mutex::new(Vec::new()),
-            pending_exports: Mutex::new(PendingExportQueue::new()),
+            pending_exports: Arc::new(Mutex::new(PendingExportQueue::new())),
             opp_sessions: Mutex::new(BTreeMap::new()),
+            sensor,
+            sample_interval,
+            live_session: Arc::new(Mutex::new(None)),
             listener: Arc::new(Mutex::new(ListenerSlot {
                 generation: 0,
                 listener: None,
@@ -274,9 +363,295 @@ impl AppState {
             #[cfg(test)]
             fail_listener_start: AtomicBool::new(false),
         };
+        state.recover_open_sessions_on_startup();
         let _ = state.apply_configured_retention(None);
         state.reload_persisted_reviews();
         state
+    }
+
+    /// Recupera sessões deixadas abertas por encerramento abrupto/crash (`AC05`, `AC09`).
+    fn recover_open_sessions_on_startup(&self) {
+        let Ok(sessions) = self.storage.list_sessions() else {
+            return;
+        };
+        for session in sessions {
+            if session.ended_at.is_none()
+                && self
+                    .storage
+                    .recover_open_session(session.id, session.last_heartbeat_ms)
+                    .is_ok()
+            {
+                let _ = self.storage.rebuild_session_aggregates(session.id);
+            }
+        }
+    }
+
+    /// Persiste consentimento + sessão e inicia o pipeline real
+    /// `WindowsActivitySource` → `ActivitySampler` → `SessionIntervalizer` → `Storage` (`B1`).
+    fn start_live_session(&self, snapshot: &SessionSnapshot) -> Result<(), DomainError> {
+        let (Some(session_id), Some(consent_id)) = (snapshot.session_id, snapshot.consent_id)
+        else {
+            return Err(DomainError::consent_required(
+                "sessão confirmada sem session_id/consent_id",
+            ));
+        };
+
+        finalize_live_session_shared(
+            &self.live_session,
+            &self.storage,
+            &self.pending_exports,
+            SessionState::Off,
+            StopReason::UserStopped,
+        );
+
+        let now_iso = current_utc_iso();
+        for key in KNOWN_SAFE_APP_KEYS {
+            let app_id = OpaqueAppId::from_normalized_key(key);
+            if snapshot.allowed_app_ids.contains(&app_id) {
+                let profile = AppProfile {
+                    id: app_id,
+                    app_key: (*key).to_owned(),
+                    label: (*key).to_owned(),
+                    consent_scope: ConsentMode::Metadata,
+                    enabled: true,
+                    created_at: now_iso.clone(),
+                };
+                self.storage.upsert_app_profile(&profile)?;
+            }
+        }
+
+        let consent_record = ConsentRecord {
+            id: consent_id,
+            scope_version: 1,
+            mode: snapshot.mode,
+            approved_at: now_iso.clone(),
+            expires_at: now_iso.clone(),
+            revoked_at: None,
+            policy_version: snapshot.policy_version.clone(),
+            allowed_app_ids: snapshot.allowed_app_ids.clone(),
+        };
+        self.storage.ensure_consent_record(&consent_record)?;
+
+        let stored_session = StoredSession {
+            id: session_id,
+            consent_id,
+            state: SessionState::ActiveMetadata,
+            started_at: now_iso,
+            ended_at: None,
+            planned_ms: snapshot.planned_ms,
+            last_heartbeat_ms: 0,
+            stop_reason: None,
+        };
+        self.storage.create_session(&stored_session)?;
+
+        let intervalizer = Arc::new(Mutex::new(SessionIntervalizer::default()));
+        let last_end_ms = Arc::new(AtomicU64::new(0));
+        let source = Arc::new(WindowsActivitySource::with_default_idle(
+            Arc::clone(&self.consent),
+            Arc::clone(&self.sensor),
+            Arc::new(SharedClock(Arc::clone(&self.clock))),
+        ));
+
+        let sampler = self.spawn_sampler(
+            Arc::clone(&source),
+            Arc::clone(&intervalizer),
+            Arc::clone(&last_end_ms),
+        )?;
+        if let Ok(mut guard) = self.live_session.lock() {
+            *guard = Some(LiveSessionState {
+                session_id,
+                intervalizer,
+                last_end_ms,
+                source,
+                sampler: Some(sampler),
+            });
+        }
+        Ok(())
+    }
+
+    fn spawn_sampler(
+        &self,
+        source: Arc<WindowsActivitySource<SharedClock>>,
+        intervalizer: Arc<Mutex<SessionIntervalizer>>,
+        last_end_ms: Arc<AtomicU64>,
+    ) -> Result<ActivitySampler, DomainError> {
+        let storage = Arc::clone(&self.storage);
+        let consent = Arc::clone(&self.consent);
+        let interval = self.sample_interval;
+        ActivitySampler::start(source, Arc::clone(&self.consent), interval, move |event| {
+            let sid = event.session_id;
+            let end_ms = event.end_ms;
+            let flushed = intervalizer
+                .lock()
+                .ok()
+                .and_then(|mut iv| iv.accept(event).ok())
+                .unwrap_or_default();
+            last_end_ms.fetch_max(end_ms, Ordering::AcqRel);
+            if !flushed.is_empty() {
+                let _ = storage.insert_intervals(&flushed);
+            }
+            let _ = storage.update_session_heartbeat(sid, end_ms);
+            consent.record_heartbeat(sid);
+        })
+        .map_err(|_| DomainError::policy_unavailable("falha ao iniciar sampler de atividade"))
+    }
+
+    /// Para a amostragem mantendo o `SessionIntervalizer` da sessão pausada e descarrega intervalos.
+    fn pause_live_session(&self) {
+        let (sampler, session_id, intervalizer, last_end_ms) = match self.live_session.lock() {
+            Ok(mut guard) => match guard.as_mut() {
+                Some(live) => (
+                    live.sampler.take(),
+                    Some(live.session_id),
+                    Some(Arc::clone(&live.intervalizer)),
+                    Some(Arc::clone(&live.last_end_ms)),
+                ),
+                None => (None, None, None, None),
+            },
+            Err(_) => (None, None, None, None),
+        };
+        if let Some(mut sampler) = sampler {
+            sampler.stop();
+        }
+        if let (Some(sid), Some(iv), Some(end_atomic)) = (session_id, intervalizer, last_end_ms) {
+            if let Ok(mut iv_guard) = iv.lock() {
+                let end_ms = end_atomic.load(Ordering::Acquire);
+                let flushed = iv_guard.flush(sid, end_ms);
+                if !flushed.is_empty() {
+                    let _ = self.storage.insert_intervals(&flushed);
+                }
+            }
+            let _ = self.storage.rebuild_session_aggregates(sid);
+        }
+    }
+
+    /// Retoma a amostragem da sessão pausada preservando a linha do tempo para lacuna anônima (`AC09`).
+    fn resume_live_session(&self, snapshot: &SessionSnapshot) -> Result<(), DomainError> {
+        let Some(session_id) = snapshot.session_id else {
+            return Err(DomainError::consent_required(
+                "sessão retomada sem session_id",
+            ));
+        };
+        let existing = self.live_session.lock().ok().and_then(|guard| {
+            guard.as_ref().and_then(|live| {
+                (live.session_id == session_id).then(|| {
+                    (
+                        Arc::clone(&live.source),
+                        Arc::clone(&live.intervalizer),
+                        Arc::clone(&live.last_end_ms),
+                    )
+                })
+            })
+        });
+        if let Some((source, intervalizer, last_end_ms)) = existing {
+            let sampler = self.spawn_sampler(source, intervalizer, last_end_ms)?;
+            if let Ok(mut guard) = self.live_session.lock() {
+                if let Some(live) = guard.as_mut() {
+                    if live.session_id == session_id {
+                        live.sampler = Some(sampler);
+                    }
+                }
+            }
+            Ok(())
+        } else {
+            self.start_live_session(snapshot)
+        }
+    }
+
+    /// Confirma o preview de consentimento e inicia a coleta real de metadados (`B1`).
+    pub fn confirm_session(
+        &self,
+        request_id: Uuid,
+        preview_id: Uuid,
+    ) -> Result<SessionSnapshot, DomainError> {
+        if !self.is_listener_healthy() {
+            self.ensure_session_listener()?;
+        }
+        let snapshot = self.consent.confirm(request_id, preview_id)?;
+        if !self.is_listener_healthy() {
+            let _ = self.consent.force_safe_off(StopReason::SensorError);
+            return Err(DomainError::policy_unavailable(
+                "listener de eventos do sistema indisponível; sessão encerrada em SAFE_OFF",
+            ));
+        }
+        if let Err(err) = self.start_live_session(&snapshot) {
+            let _ = self.consent.force_safe_off(StopReason::SensorError);
+            finalize_live_session_shared(
+                &self.live_session,
+                &self.storage,
+                &self.pending_exports,
+                SessionState::SafeOff,
+                StopReason::SensorError,
+            );
+            return Err(err);
+        }
+        Ok(self.consent.snapshot())
+    }
+
+    /// Pausa a sessão ativa, interrompe o sampler e persiste intervalos pendentes (`AC04`, `B1`).
+    pub fn pause_session(
+        &self,
+        request_id: Uuid,
+        session_id: Uuid,
+    ) -> Result<SessionSnapshot, DomainError> {
+        let _ = self.consent.pause(request_id, session_id)?;
+        self.pause_live_session();
+        Ok(self.consent.snapshot())
+    }
+
+    /// Retoma manualmente a sessão pausada e religa o sampler (`B1`).
+    pub fn resume_session(
+        &self,
+        request_id: Uuid,
+        session_id: Uuid,
+    ) -> Result<SessionSnapshot, DomainError> {
+        if !self.is_listener_healthy() {
+            self.ensure_session_listener()?;
+        }
+        let snapshot = self.consent.resume(request_id, session_id)?;
+        if !self.is_listener_healthy() {
+            let _ = self.consent.force_safe_off(StopReason::SensorError);
+            finalize_live_session_shared(
+                &self.live_session,
+                &self.storage,
+                &self.pending_exports,
+                SessionState::SafeOff,
+                StopReason::SensorError,
+            );
+            return Err(DomainError::policy_unavailable(
+                "listener de eventos do sistema indisponível; sessão encerrada em SAFE_OFF",
+            ));
+        }
+        if let Err(err) = self.resume_live_session(&snapshot) {
+            let _ = self.consent.force_safe_off(StopReason::SensorError);
+            finalize_live_session_shared(
+                &self.live_session,
+                &self.storage,
+                &self.pending_exports,
+                SessionState::SafeOff,
+                StopReason::SensorError,
+            );
+            return Err(err);
+        }
+        Ok(self.consent.snapshot())
+    }
+
+    /// Encerra a sessão, para o sampler, grava intervalos/agregados e fecha o registro no SQLite (`B1`).
+    pub fn stop_session(
+        &self,
+        request_id: Uuid,
+        session_id: Uuid,
+        reason: StopReason,
+    ) -> Result<SessionSnapshot, DomainError> {
+        let _ = self.consent.stop(request_id, session_id, reason)?;
+        finalize_live_session_shared(
+            &self.live_session,
+            &self.storage,
+            &self.pending_exports,
+            SessionState::Off,
+            reason,
+        );
+        Ok(self.consent.snapshot())
     }
 
     /// Aplica a política de retenção salva em `settings` (`"retention_policy"`,
@@ -600,10 +975,25 @@ impl AppState {
         let healthy_flag = Arc::clone(&self.listener_healthy);
         let on_event_ev = Arc::clone(&on_event);
         let on_event_fatal = Arc::clone(&on_event);
+        let live_ev = Arc::clone(&self.live_session);
+        let storage_ev = Arc::clone(&self.storage);
+        let pending_ev = Arc::clone(&self.pending_exports);
+        let live_fatal = Arc::clone(&self.live_session);
+        let storage_fatal = Arc::clone(&self.storage);
+        let pending_fatal = Arc::clone(&self.pending_exports);
 
         match SessionEventListener::start_with_fatal(
             move |ev| {
                 let snapshot = consent_ev.handle_os_event(to_lifecycle_event(ev));
+                if matches!(snapshot.state, SessionState::Off | SessionState::SafeOff) {
+                    finalize_live_session_shared(
+                        &live_ev,
+                        &storage_ev,
+                        &pending_ev,
+                        snapshot.state,
+                        snapshot.stop_reason.unwrap_or(StopReason::PolicyFailure),
+                    );
+                }
                 if !quitting_ev.load(Ordering::Acquire) {
                     on_event_ev(&snapshot);
                 }
@@ -616,6 +1006,13 @@ impl AppState {
                     &consent_fatal,
                     &quitting_fatal,
                     &*on_event_fatal,
+                );
+                finalize_live_session_shared(
+                    &live_fatal,
+                    &storage_fatal,
+                    &pending_fatal,
+                    SessionState::SafeOff,
+                    StopReason::SensorError,
                 );
             },
         ) {
@@ -661,11 +1058,25 @@ impl AppState {
             return;
         }
 
+        let live_wd = Arc::clone(&self.live_session);
+        let storage_wd = Arc::clone(&self.storage);
+        let pending_wd = Arc::clone(&self.pending_exports);
         if let Some(handle) = spawn_watchdog(
             Arc::clone(&self.consent),
             Arc::clone(&self.quitting),
             interval,
-            on_refresh,
+            move |snapshot| {
+                if matches!(snapshot.state, SessionState::Off | SessionState::SafeOff) {
+                    finalize_live_session_shared(
+                        &live_wd,
+                        &storage_wd,
+                        &pending_wd,
+                        snapshot.state,
+                        snapshot.stop_reason.unwrap_or(StopReason::Expired),
+                    );
+                }
+                on_refresh(snapshot);
+            },
         ) {
             *guard = Some(handle);
         }
@@ -693,8 +1104,17 @@ impl AppState {
     /// Marca falha no indicador (`System Tray`), forçando `SAFE_OFF` (`AC06`).
     pub fn mark_indicator_failed(&self) -> SessionSnapshot {
         self.tray_healthy.store(false, Ordering::Release);
-        self.consent
-            .handle_os_event(OsLifecycleEvent::IndicatorFailed)
+        let snapshot = self
+            .consent
+            .handle_os_event(OsLifecycleEvent::IndicatorFailed);
+        finalize_live_session_shared(
+            &self.live_session,
+            &self.storage,
+            &self.pending_exports,
+            SessionState::SafeOff,
+            StopReason::IndicatorFailure,
+        );
+        snapshot
     }
 
     /// Marca que o indicador foi criado/atualizado com sucesso.
@@ -735,6 +1155,13 @@ impl AppState {
             _ => {}
         }
 
+        finalize_live_session_shared(
+            &self.live_session,
+            &self.storage,
+            &self.pending_exports,
+            SessionState::Off,
+            StopReason::UserStopped,
+        );
         self.stop_watchdog();
         self.stop_listener();
     }

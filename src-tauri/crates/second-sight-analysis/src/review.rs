@@ -333,5 +333,80 @@ fn sanitize_safe_note(raw: Option<String>) -> Result<Option<String>, DomainError
             "nota de feedback inválida ou excede o limite permitido",
         ));
     }
+    reject_sensitive_note_content(trimmed)?;
     Ok(Some(trimmed.to_owned()))
+}
+
+/// Bloqueia URLs, caminhos locais/UNC, canários de privacidade, credenciais e nomes
+/// de aplicativos bloqueados em notas voluntárias antes da persistência (`AC07`, `B2`).
+fn reject_sensitive_note_content(text: &str) -> Result<(), DomainError> {
+    let lower = text.to_ascii_lowercase();
+
+    // 1. URLs ou esquemas de rede/arquivo.
+    for marker in [
+        "http://", "https://", "ftp://", "file://", "ws://", "wss://", "www.",
+    ] {
+        if lower.contains(marker) {
+            return Err(DomainError::denied_scope(
+                "nota de feedback não pode conter URLs ou endereços de rede",
+            ));
+        }
+    }
+
+    // 2. Caminhos locais Windows (C:\, C:/), caminhos UNC (\\server, //server) ou POSIX sensíveis.
+    let bytes = text.as_bytes();
+    for idx in 0..bytes.len() {
+        if idx + 2 < bytes.len()
+            && bytes[idx].is_ascii_alphabetic()
+            && bytes[idx + 1] == b':'
+            && (bytes[idx + 2] == b'\\' || bytes[idx + 2] == b'/')
+        {
+            return Err(DomainError::denied_scope(
+                "nota de feedback não pode conter caminhos de arquivo",
+            ));
+        }
+    }
+    if text.contains("\\\\")
+        || lower.contains("/users/")
+        || lower.contains("/home/")
+        || lower.contains("\\users\\")
+        || lower.contains("\\appdata\\")
+    {
+        return Err(DomainError::denied_scope(
+            "nota de feedback não pode conter caminhos de arquivo",
+        ));
+    }
+
+    // 3. Canários de teste, marcadores de segredo/credencial e apps bloqueados conhecidos.
+    for forbidden in [
+        "canary_",
+        "begin private key",
+        "begin rsa private key",
+        "ghp_",
+        "github_pat_",
+        "bearer ",
+        "password=",
+        "senha=",
+        "secret=",
+        "api_key=",
+        "token=",
+        "1password",
+        "bitwarden",
+        "keepass",
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "outlook.exe",
+        "slack.exe",
+        "teams.exe",
+        "bank_app.exe",
+    ] {
+        if lower.contains(forbidden) {
+            return Err(DomainError::denied_scope(
+                "nota de feedback contém conteúdo proibido ou sensível",
+            ));
+        }
+    }
+
+    Ok(())
 }

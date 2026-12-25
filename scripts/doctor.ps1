@@ -64,16 +64,14 @@ try {
     $VisualSpikeIsolated = ($TauriCargo -match 'default\s*=\s*\[\s*\]') -and ($TauriCargo -match 'visual_spike\s*=\s*\["dep:second-sight-visual-spike"\]')
     Report-Check "visual_spike_isolated" $VisualSpikeIsolated "feature visual_spike desligada por padrao (ADR-004)"
 
-    # 6. Zero chamadas de rede/HTTP no frontend (src/ipc e src/pages)
+    # 6. Zero chamadas de rede/HTTP no frontend (toda a arvore src/, exceto testes)
     $NetHits = @()
-    $ScanDirs = @(
-        (Join-Path $RepoRoot "src\ipc"),
-        (Join-Path $RepoRoot "src\pages")
-    )
-    foreach ($Dir in $ScanDirs) {
-        if (Test-Path $Dir) {
-            $MatchesFound = Get-ChildItem -Path $Dir -Recurse -Include *.ts,*.tsx |
-                Select-String -Pattern '\bfetch\s*\(|new\s+WebSocket\s*\(|XMLHttpRequest' -ErrorAction SilentlyContinue
+    $SrcDir = Join-Path $RepoRoot "src"
+    if (Test-Path $SrcDir) {
+        $ProdFiles = Get-ChildItem -Path $SrcDir -Recurse -Include *.ts,*.tsx |
+            Where-Object { $_.Name -notlike "*.test.ts" -and $_.Name -notlike "*.test.tsx" }
+        foreach ($File in $ProdFiles) {
+            $MatchesFound = Select-String -Path $File.FullName -Pattern '\bfetch\s*\(|\bWebSocket\b|\bXMLHttpRequest\b|\bEventSource\b|\bsendBeacon\b|\baxios\b' -ErrorAction SilentlyContinue
             if ($MatchesFound) {
                 $NetHits += $MatchesFound
             }

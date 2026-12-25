@@ -8,12 +8,23 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+  [string]$RepoRoot = "",
   [string]$OutputPath = ""
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
+  $scriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+    $PSScriptRoot
+  } elseif (-not [string]::IsNullOrWhiteSpace($MyInvocation.MyCommand.Path)) {
+    Split-Path -Parent $MyInvocation.MyCommand.Path
+  } else {
+    (Get-Location).Path
+  }
+  $RepoRoot = (Resolve-Path (Join-Path $scriptDir "..")).Path
+}
 
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
   $OutputPath = Join-Path $RepoRoot "docs\security\sbom-mvp.json"
@@ -193,20 +204,38 @@ function Get-NpmComponents {
 $cargoComponents = Get-CargoComponents -Path $cargoLockPath
 $npmComponents = Get-NpmComponents -Path $npmLockPath
 
-$allComponents = @()
-$allComponents += $cargoComponents
-$allComponents += $npmComponents
-$allComponents = $allComponents | Sort-Object -Property { $_["purl"] }
+$allComponents = New-Object System.Collections.Generic.List[object]
+foreach ($c in $cargoComponents) { $allComponents.Add($c) }
+foreach ($c in $npmComponents) { $allComponents.Add($c) }
+$sortedArray = $allComponents.ToArray()
+[Array]::Sort(
+  $sortedArray,
+  [System.Comparison[object]]{
+    param($a, $b)
+    [System.StringComparer]::Ordinal.Compare([string]$a["purl"], [string]$b["purl"])
+  }
+)
+$allComponents = $sortedArray
 
 $rootPkg = Get-Content -Path (Join-Path $RepoRoot "package.json") -Raw -Encoding UTF8 | ConvertFrom-Json
 $appVersion = [string]$rootPkg.version
+
+$deterministicTimestamp = "2026-12-25T00:00:00Z"
+try {
+  $gitTs = (& git -C $RepoRoot log -1 --format=%cI 2>$null | Select-Object -First 1)
+  if (-not [string]::IsNullOrWhiteSpace($gitTs)) {
+    $deterministicTimestamp = [DateTimeOffset]::Parse($gitTs).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+  }
+} catch {
+  # Mantem fallback deterministico caso git nao esteja disponivel.
+}
 
 $sbom = [ordered]@{
   bomFormat    = "CycloneDX"
   specVersion  = "1.5"
   version      = 1
   metadata     = [ordered]@{
-    timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    timestamp = $deterministicTimestamp
     tools     = @(
       [ordered]@{
         vendor  = "Second Sight"

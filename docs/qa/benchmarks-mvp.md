@@ -88,7 +88,7 @@ Executados em `2026-12-25` neste worktree (`CARGO_TARGET_DIR = G:\t3\scratch\tar
 |---|---|---|
 | Sessão contínua de **30 min** em uso real com UI/SQLite ativos | **`NOT_RUN`** | Medição atual do core é de `10 min` (`600,46 s`) em `baseline_spike`; repetir em sessão real durante o piloto de 7 dias (`docs/qa/piloto-7d.md`). |
 | Impacto em **bateria / 2 perfis de energia** | **`NOT_RUN`** | PC de bancada (desktop sem bateria); requer medição adicional em notebook/bateria se aplicável ao uso final. |
-| Dashboard `p95 ≤ 500 ms` com base sintética de 30 dias | **`PASS`** (`s10_privacy_e2e_load`) | `30` sessões × `200` intervalos (`6 000` intervalos), `25` execuções medidas na `main`: **`p50 = 1,373 ms`**, **`p95 = 1,649 ms`**, **`max = 1,742 ms`** (meta `p95 ≤ 500 ms`). |
+| Consulta/agregação do Dashboard `p95 ≤ 500 ms` com base sintética de 30 dias | **`PASS`** (`s10_privacy_e2e_load`) | `30` sessões × `200` intervalos (`6 000` intervalos), `25` execuções medidas na `main` (SQLite + motor de regras): **`p50 = 1,373 ms`**, **`p95 = 1,649 ms`**, **`max = 1,742 ms`** (meta `p95 ≤ 500 ms`). |
 
 ---
 
@@ -96,9 +96,9 @@ Executados em `2026-12-25` neste worktree (`CARGO_TARGET_DIR = G:\t3\scratch\tar
 
 | Verificação | Comando / ferramenta | Resultado real em 2026-12-25 |
 |---|---|---|
-| **SBOM CycloneDX 1.5 JSON** | `scripts/generate-sbom.ps1` (AST: `0` erros) | **Gerada:** [`docs/security/sbom-mvp.json`](../security/sbom-mvp.json) (`968 759` bytes, JSON válido, **`741` componentes**: **`427` Cargo** + **`314` npm**, com `purl`s `pkg:cargo/...` e `pkg:npm/...` e SHA-256 dos crates) |
+| **SBOM CycloneDX 1.5 JSON** | `scripts/generate-sbom.ps1` (PS 5.1 e PS 7+, AST: `0` erros) | **Gerada:** [`docs/security/sbom-mvp.json`](../security/sbom-mvp.json) (JSON CycloneDX `1.5` válido, **`741` componentes**: **`427` Cargo** [`419` externos com SHA-256 + `8` locais do workspace] + **`314` npm**, com `purl`s `pkg:cargo/...` e `pkg:npm/...`) |
 | **`npm audit --json`** | `npm audit --json` | **`EXIT 0` — `0` vulnerabilidades** (`info: 0`, `low: 0`, `moderate: 0`, `high: 0`, `critical: 0`; `prod: 5`, `dev: 313`, `optional: 40`, `total: 317`) |
-| **`cargo audit`** | `cargo audit --version` | **Não instalado neste PC** (`error: no such command: audit`, exit `101`). Mitigação atual: `Cargo.lock` pinado e versionado (`427` crates com checksum SHA-256 registrados na SBOM); instalar `cargo-audit` no ambiente de auditoria/CI antes de publicação pública. |
+| **`cargo audit`** | `cargo audit --version` | **Não instalado neste PC** (`error: no such command: audit`, exit `101`). Mitigação atual: `Cargo.lock` pinado e versionado (`419` crates externos com checksum SHA-256 + `8` crates locais registrados na SBOM); instalar `cargo-audit` no ambiente de auditoria/CI antes de publicação pública. |
 | **Arquivos sensíveis no Git** | `git ls-files` (`.db`, `.db-wal`, `.db-shm`, `.sqlite`, `.sqlite3`, `.env`, `.pem`, `.key`, `.pfx`, `.p12`) | **`NONE`** (`0` arquivos sensíveis rastreados) |
 | **Varredura de segredos** | Regex em `147` arquivos texto rastreados (chaves privadas `BEGIN.*PRIVATE KEY`, `ghp_`, `github_pat_`, `sk-`, `AKIA`, `password`/`secret`/`api_key`/`token` hardcoded) | **`NONE`** (`0` ocorrências em `147` arquivos varridos) |
 

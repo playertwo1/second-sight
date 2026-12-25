@@ -2,7 +2,7 @@
 
 Consolidado verificável das §§7, 16 e 19 de [`docs/SPEC.md`](../SPEC.md).
 
-> **Situação atual (25/12/2026 — `CP10` / `PR-09`, pós-integração `S10-A` + `S10-B`):** todos os critérios **P0 (`AC01–AC22`, `AC27`, `AC28`)** estão comprovados pelas suítes de `S02`–`S09` e pela suíte P0 `s10_privacy_e2e_load` (`7/7 PASS`, canário, `AC27`/`AC28`, E2E e carga 30d) mais a verificação local de `S10` ([`benchmarks-mvp.md`](benchmarks-mvp.md)). O gate visual (`AC23`) está diferido para `S11` com flag `visual_spike` desligada por padrão. Os itens dependentes de execução humana prolongada (`AC24` bateria/30 min, `AC25` piloto de 7 dias e `AC26` NVDA/DPI manual) permanecem explicitamente marcados sem resultados simulados.
+> **Situação atual (25/12/2026 — `CP10` / `PR-09`):** os portões automatizados de domínio, plataforma, armazenamento, análise, exportação, UI e segurança (`AC01–AC22`, `AC27`, `AC28`) estão comprovados pelas suítes de `S02`–`S10` (`s10_privacy_e2e_load`, incluindo pipeline real via `AppState`), com exceções explicitamente declaradas onde há dependência de execução humana em desktop real: varredura de cache do WebView2/janelas reais com app fixture ao vivo (`AC07` parcial em cache WebView2), `AC24` (30 min contínuos / bateria), `AC25` (piloto de 7 dias = `PENDING_HUMAN_PILOT`), `AC26` (NVDA/Narrator e DPI 150%/200% manual) e `AC21` (upgrade/desinstalação limpa em máquina separada). O gate visual (`AC23`) permanece diferido para `S11` com flag `visual_spike` desligada por padrão.
 
 Documentos relacionados:
 - Benchmarks, auditoria de dependências/SBOM/segredos e acessibilidade: [`docs/qa/benchmarks-mvp.md`](benchmarks-mvp.md)
@@ -15,7 +15,7 @@ Documentos relacionados:
 
 | Indicador | Meta proposta | Condição de medição | Resultado real / Estado |
 |---|---|---|---|
-| Conteúdo proibido persistido | `0` ocorrências | Varredura canário em DB, WAL, SHM, cache, logs, backup e exports | **`0` ocorrências** (`s10_privacy_e2e_load` + `s04_storage` + `AC07`/`AC08`) — **`PASS`** |
+| Conteúdo proibido persistido | `0` ocorrências | Varredura canário em DB, WAL, SHM, backup e exports (cache WebView2/logs reais pendente no piloto) | **`0` ocorrências** em `.db`, `-wal`, `-shm`, backup e exports `.md`/`.json`/`.csv` (`s10_privacy_e2e_load` + `s04_storage`) — **`PARTIAL_PASS`** (varredura da pasta de dados do WebView2 e janela fixture ao vivo pendente no piloto) |
 | Eventos com consentimento válido | `100%` | Auditoria sobre todas as sessões de teste | **`100%`** (`PolicyEngine` fail-closed em `s02_core`/`s03_platform`) — **`PASS`** |
 | Sugestões com origem e limitações | `100%` | Validação de schema e UI | **`100%`** (`s05_rules` + Tela `05`/`06`) — **`PASS`** |
 | Pertinência das hipóteses | `≥ 70%` | 30 revisões humanas registradas no piloto | **`PENDING_HUMAN_PILOT`** ([`piloto-7d.md`](piloto-7d.md)) |
@@ -23,7 +23,7 @@ Documentos relacionados:
 | CPU média (core sem visão/LLM) | `≤ 2%` total | Baseline 10 min medido; 30 min pendente no piloto | **`0,001%`** em `600,46 s` (`baseline_spike`, F0) — **`PARTIAL_PASS`** (30 min real pendente) |
 | Memória RAM (Rust + WebView2) | `≤ 250 MiB` | Core ativo e minimizado na bandeja (`System Tray`) | **Core `5,656 MiB` pico; tray pós-mitigação `~5 MiB` privados e `0` processos WebView2** (janela aberta WS `359,3 MiB` no F0) — **`PASS` (bandeja)** |
 | Upload externo padrão | `0` requisições | Monitoramento/análise estática (`doctor.ps1` + CSP + IPC local) | **`0` ocorrências** (`network_zero_frontend: 0`, zero servidor HTTP) — **`PASS`** |
-| Renderização do Dashboard (`p95`) | `≤ 500 ms` | Base sintética de 30 dias (`30` sessões, `6 000` intervalos, `25` execuções) | **`p50 = 1,373 ms`, `p95 = 1,649 ms`, `max = 1,742 ms`** (`s10_privacy_e2e_load`) — **`PASS`** |
+| Consulta/agregação do Dashboard (`p95`) | `≤ 500 ms` | Base sintética de 30 dias (`30` sessões, `6 000` intervalos, `25` execuções — SQLite + motor de regras) | **`p50 = 1,373 ms`, `p95 = 1,649 ms`, `max = 1,742 ms`** (`s10_privacy_e2e_load`) — **`PASS`** |
 
 ---
 
@@ -37,7 +37,7 @@ Documentos relacionados:
 | `AC04` | **P0** | Pause/stop fecha intervalos e impede novos eventos (`p95 ≤ 1s`) | `PR-02`, `PR-09` | `s03_platform`: `pause p95 = 83,4 µs`, `stop p95 = 68,1 µs`, `0` eventos pós-transição | **`PASS`** |
 | `AC05` | **P0** | Lock, sleep, troca de usuário, logoff e crash desativam sem retomada automática | `PR-02`, `PR-09` | `s03_platform` (`WM_WTSSESSION_CHANGE` + `WM_POWERBROADCAST`), `s04_storage` (recuperação de crash) | **`PASS`** |
 | `AC06` | **P0** | Indicador/tray mostra estado real; falha resulta `OFF`/`SAFE_OFF` | `PR-02`, `PR-06` | `S03.4` System Tray nativo + watchdog 1s + fail-closed (`CP3` / `CP7`) | **`PASS`** |
-| `AC07` | **P0** | Zero título, URL, caminho, tecla, campo ou clipboard persistido | `PR-03`, `PR-09` | `s03_platform` + scan binário `s10_privacy_e2e_load` (6 canários + 5 apps bloqueados em `.db`/`-wal`/`-shm`/backup/exports) + `s04_storage` | **`PASS`** |
+| `AC07` | **P0** | Zero título, URL, caminho, tecla, campo ou clipboard persistido | `PR-03`, `PR-09` | `s03_platform` + `review.rs` (rejeita URLs/caminhos/canários em notas) + scan binário `s10_privacy_e2e_load` (`.db`/`-wal`/`-shm`/backup/exports). *Nota:* varredura de pasta de dados WebView2 com app fixture ao vivo pendente no piloto. | **`PARTIAL_PASS`** |
 | `AC08` | **P0** | Zero screenshot, vídeo, áudio ou frame em DB/WAL/cache/log/backup/export | `PR-03`, `PR-09` | Schema 18 tabelas sem colunas de mídia (`S04.2`), `visual_spike` `OFF` (`doctor.ps1`) | **`PASS`** |
 | `AC09` | **P0** | Intervalos ordenados sem sobreposição; lacunas não preenchidas | `PR-03` | `s04_storage` (`21/21 PASS`, `Intervalizer` debounce `1 s`, `end > start`) | **`PASS`** |
 | `AC10` | **P0** | R01/R02 não cruzam bloqueio/idle/lacuna; nunca rotulam troca como perda | `PR-04` | `s05_rules` (`12/12 PASS`, commit `58553a2`, `CP5`) | **`PASS`** |
@@ -49,7 +49,7 @@ Documentos relacionados:
 | `AC16` | **P0** | Export MD/JSON/CSV com preview, seleção mínima e confirmação | `PR-05`, `PR-08` | `second-sight-export` (`7/7 PASS`, preview SHA-256, rejeita UNC/ADS) + Tela `09` (`CP6`/`CP8`) | **`PASS`** |
 | `AC17` | **P0** | Apagar sessão remove intervalos, agregados e evidências; relatório não recupera | `PR-03`, `PR-08` | `s04_storage` + `fc78464` (exclusão por sessão em cascata + `wal_checkpoint(TRUNCATE)`) + Tela `10` (`CP9`) | **`PASS`** |
 | `AC18` | **P0** | Retenção e backup/restore consistentes sem conteúdo/segredo; integridade SQLite | `PR-03`, `PR-08` | `s04_storage` + retenção automática padrão 30d (`fc78464`, `078ead4`) + `e289414` (`CP9`) | **`PASS`** |
-| `AC19` | **P0** | Sem upload externo padrão; desligar integrações não quebra o app | `PR-08`, `PR-09` | `doctor.ps1` (`network_zero_frontend: 0`), integrações travadas `Desativadas` na Tela `11` (`CP9`) | **`PASS`** |
+| `AC19` | **P0** | Sem upload externo padrão; desligar integrações não quebra o app | `PR-08`, `PR-09` | `clippy.toml` (`disallowed-types` rede/processos), ESLint `no-restricted-globals`, `doctor.ps1` (toda árvore `src/`), `s10_2_ac19` com testes de controle negativo e integrações travadas `Desativadas` na Tela `11` (`CP9`/`CP10`) | **`PASS`** |
 | `AC20` | **P0** | Política corrompida, falha de API ou acesso negado → `SAFE_OFF`, sem elevar privilégio | `PR-02`, `PR-09` | `s02_core` + `s03_platform` + `Doctor` check real `TokenElevation` sem admin (`CP2`/`CP3`/`CP9`) | **`PASS`** |
 | `AC21` | **P0** | Instalação Windows padrão sem admin; CPU sem GPU funcional; artefato versionado | `PR-08`, `PR-09` | NSIS `installMode = "currentUser"` (`doctor.ps1` `PASS`), `scripts/package.ps1`, bundle `dist/` (`383,3 KiB`). *Nota:* upgrade/desinstalação limpa em máquina separada pode receber conferência manual adicional pelo proprietário. | **`PASS`** |
 | `AC22` | **P0** | 11 telas base operam sobre dados reais de fixture, sem botão inerte ou visão fingida | `PR-06`–`PR-08` | `CP7` (`11/11` Vitest), `CP8` (`18/18` Vitest + `154/154` Rust), `CP9` (`e289414` auditoria v5) | **`PASS`** |
