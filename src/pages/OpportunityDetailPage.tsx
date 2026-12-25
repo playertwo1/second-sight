@@ -106,7 +106,7 @@ export function OpportunityDetailPage({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="font-mono-tabular text-[11px] uppercase tracking-wider" style={{ color: "var(--text-3)" }}>
-            Tela 06 · AC12 · AC14
+            Revisão de ensaio
           </p>
           <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
             Revisão de oportunidade

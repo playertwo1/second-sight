@@ -282,7 +282,7 @@ export function NewSessionPage({
                   </div>
                   <div className="pt-1">
                     <dt className="text-[11px]" style={{ color: "var(--text-2)" }}>
-                      policy_scope_sha256
+                      Assinatura do escopo (SHA-256)
                     </dt>
                     <dd
                       data-testid="preview-scope-sha"
@@ -340,7 +340,7 @@ export function NewSessionPage({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-sm font-semibold" style={{ color: "var(--text-1)" }}>
-              Categorias com bloqueio rígido (AC28)
+              Categorias com bloqueio rígido
             </h2>
             <p className="text-xs" style={{ color: "var(--text-2)" }}>
               Travadas no núcleo Rust. Não podem ser habilitadas pela interface.
