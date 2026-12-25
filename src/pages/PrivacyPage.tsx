@@ -29,7 +29,7 @@ const RETENTION_OPTIONS: Array<{ value: RetentionPolicy; label: string; hint: st
   {
     value: "days30",
     label: "30 dias",
-    hint: "Padrão recomendado — ADR-002; intervalos brutos expiram em 7 dias",
+    hint: "Padrão recomendado — intervalos brutos expiram em 7 dias",
   },
 ];
 
@@ -295,7 +295,7 @@ export function PrivacyPage({
               Retenção automática
             </h2>
             <p className="mt-0.5 text-xs" style={{ color: "var(--text-2)" }}>
-              Intervalos mínimos nunca excedem 7 dias (`ADR-002`).
+              Intervalos mínimos nunca excedem 7 dias.
             </p>
           </div>
         </div>
@@ -394,8 +394,7 @@ export function PrivacyPage({
               Exclusão em cascata
             </h2>
             <p className="mt-1 text-xs" style={{ color: "var(--text-2)" }}>
-              Remove sessões, intervalos, agregados e oportunidades vinculadas com{" "}
-              <code>wal_checkpoint(TRUNCATE)</code> e <code>VACUUM</code>.
+              Remove sessões, intervalos, agregados e oportunidades vinculadas do banco local.
             </p>
           </div>
 
@@ -413,7 +412,7 @@ export function PrivacyPage({
       {/* Trilha redigida privacy_audit */}
       <section className="mica-panel rounded-2xl p-5" aria-label="Trilha de auditoria de privacidade">
         <h2 className="font-display text-base font-semibold" style={{ color: "var(--text-1)" }}>
-          Auditoria redigida (privacy_audit)
+          Auditoria redigida (registro local)
         </h2>
         <p className="mt-0.5 text-xs" style={{ color: "var(--text-2)" }}>
           Apenas tokens operacionais e versão da política — zero nomes de aplicativos ou caminhos.
