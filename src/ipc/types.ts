@@ -176,6 +176,13 @@ export interface PrivacyAuditDto {
   policy_version: string;
 }
 
+export interface StoredSessionSummaryDto {
+  id: string;
+  started_at: string;
+  ended_at: string | null;
+  state: string;
+}
+
 export interface PrivacyOverviewDto {
   visual_bytes: number;
   captured_frames: number;
@@ -185,6 +192,7 @@ export interface PrivacyOverviewDto {
   intervals_count: number;
   aggregates_count: number;
   opportunities_count: number;
+  stored_sessions: StoredSessionSummaryDto[];
   privacy_audit: PrivacyAuditDto[];
   deletion_limitations_notice: string;
 }

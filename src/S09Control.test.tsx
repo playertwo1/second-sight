@@ -26,10 +26,12 @@ describe("Second Sight S09 — Telas 10-11, Privacidade, Ajustes e Doctor", () =
       );
     });
 
-    // Valida rótulo recomendado de retenção (P2: 30 dias)
-    expect(screen.getByRole("radio", { name: /30 dias/i }).textContent).toContain(
+    // Valida rótulo e padrão recomendado de retenção (P2 / Obs 8: 30 dias)
+    const days30Radio = screen.getByRole("radio", { name: /30 dias/i });
+    expect(days30Radio.textContent).toContain(
       "Padrão recomendado — ADR-002; intervalos brutos expiram em 7 dias",
     );
+    expect(days30Radio.getAttribute("aria-checked")).toBe("true");
 
     // Troca de retenção para 1 dia
     const days1Radio = screen.getByRole("radio", { name: /1 dia/i });
@@ -100,7 +102,7 @@ describe("Second Sight S09 — Telas 10-11, Privacidade, Ajustes e Doctor", () =
       const results = screen.getByTestId("doctor-results").textContent ?? "";
       expect(results).toContain("PASS");
       expect(results).toContain("windows_11");
-      expect(results).toContain("sqlite_wal_integrity");
+      expect(results).toContain("sqlite_wal_acl");
       expect(results).toContain("network_zero");
       expect(results).toContain("visual_spike_disabled");
       expect(results.toLowerCase()).not.toContain("c:\\users");
@@ -197,5 +199,81 @@ describe("Second Sight S09 — Telas 10-11, Privacidade, Ajustes e Doctor", () =
     await waitFor(() => {
       expect(document.documentElement.dataset.highContrast).toBe("true");
     });
+  });
+
+  it("Bloq 4-UI: exige selecao de sessao armazenada para exclusao por sessao na Tela 10", async () => {
+    const mock = createMockIpcTransport({ preloadFixture: false });
+    setIpcTransport(mock);
+    render(<App />);
+
+    // Sem sessões armazenadas: modo "Por sessão" avisa e desabilita exclusão
+    fireEvent.click(screen.getByRole("button", { name: /10\s*Privacidade/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Excluir dados locais/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Por sessão" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Por sessão" }));
+    await waitFor(() => {
+      expect(screen.getByText("Nenhuma sessão armazenada no banco local.")).toBeTruthy();
+    });
+    expect(
+      screen.queryByRole("combobox", { name: "Sessão armazenada para excluir" }),
+    ).toBeNull();
+    const disabledConfirmBtn = screen.getByRole("button", {
+      name: "Confirmar exclusão",
+    }) as HTMLButtonElement;
+    expect(disabledConfirmBtn.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+
+    // Garante que o mock também rejeita exclusão de sessão inexistente
+    await expect(
+      mock.invoke("privacy_delete_data", {
+        scope: { kind: "session", session_id: "00000000-0000-4000-8000-0000000000d0" },
+        confirmed: true,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    // Carrega demonstração sintética na Tela 05
+    fireEvent.click(screen.getByRole("button", { name: /05\s*Oportunidades/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Carregar demonstração sintética" }));
+    await waitFor(() => {
+      expect(screen.getByText("O que não sabemos")).toBeTruthy();
+    });
+
+    // Volta à Tela 10, seleciona a sessão armazenada real e exclui
+    fireEvent.click(screen.getByRole("button", { name: /10\s*Privacidade/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Excluir dados locais/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Por sessão" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Por sessão" }));
+    const sessionSelect = (await screen.findByRole("combobox", {
+      name: "Sessão armazenada para excluir",
+    })) as HTMLSelectElement;
+    expect(sessionSelect.options.length).toBe(1);
+    expect(sessionSelect.value).toBe("00000000-0000-4000-8000-0000000000d0");
+    fireEvent.change(sessionSelect, { target: { value: sessionSelect.value } });
+
+    const enabledConfirmBtn = screen.getByRole("button", {
+      name: "Confirmar exclusão",
+    }) as HTMLButtonElement;
+    expect(enabledConfirmBtn.disabled).toBe(false);
+    fireEvent.click(enabledConfirmBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Exclusão concluída \(1 sessões/i)).toBeTruthy();
+    });
+
+    // Após excluir, a sessão desaparece da lista e o botão volta a ficar desabilitado
+    fireEvent.click(screen.getByRole("button", { name: /Excluir dados locais/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Nenhuma sessão armazenada no banco local.")).toBeTruthy();
+    });
+    expect(
+      screen.queryByRole("combobox", { name: "Sessão armazenada para excluir" }),
+    ).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "Confirmar exclusão" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
   });
 });

@@ -34,6 +34,7 @@ import type {
   SettingsDto,
   SettingsUpdateDto,
   StopReason,
+  StoredSessionSummaryDto,
   TrayStatusDto,
   TrialRecordDto,
   TrialSummaryDto,
@@ -66,6 +67,8 @@ function toDurationVariant(raw: unknown): AllowedDurationMinutes {
 }
 
 const FIXTURE_SESSION_ID = "00000000-0000-4000-8000-0000000000d0";
+const FIXTURE_STARTED_AT = "2026-12-22T09:00:00Z";
+const FIXTURE_ENDED_AT = "2026-12-22T10:00:00Z";
 const POLICY_VERSION = "policy-v1";
 const MOCK_DELETION_NOTICE =
   "A exclusão transacional com secure_delete, wal_checkpoint(TRUNCATE) e VACUUM remove resíduos lógicos do banco SQLite/WAL, mas não garante irrecuperabilidade forense em mídia SSD nem altera backups externos antigos.";
@@ -507,7 +510,16 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
   };
   let pendingPreview: ConsentPreview | null = null;
   let intervals: IntervalDto[] = options.preloadFixture ? buildFixtureIntervals() : [];
-  let retentionPolicy: RetentionPolicy = "days7";
+  const storedSessions = new Map<string, StoredSessionSummaryDto>();
+  if (options.preloadFixture) {
+    storedSessions.set(FIXTURE_SESSION_ID, {
+      id: FIXTURE_SESSION_ID,
+      started_at: FIXTURE_STARTED_AT,
+      ended_at: FIXTURE_ENDED_AT,
+      state: "OFF",
+    });
+  }
+  let retentionPolicy: RetentionPolicy = "days30";
   let settings: SettingsDto = {
     cpu_limit_pct: 5,
     pause_on_battery_saver: true,
@@ -641,6 +653,14 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             ended_at_ms: null,
             stop_reason: null,
           };
+          if (snapshot.session_id) {
+            storedSessions.set(snapshot.session_id, {
+              id: snapshot.session_id,
+              started_at: new Date(now).toISOString(),
+              ended_at: null,
+              state: snapshot.state,
+            });
+          }
           pendingPreview = null;
           return { ...snapshot } as T;
         }
@@ -650,6 +670,10 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             throw domainError("INVALID_INPUT", "Apenas uma sessão ativa pode ser pausada.");
           }
           snapshot = { ...snapshot, state: "PAUSED" };
+          if (snapshot.session_id && storedSessions.has(snapshot.session_id)) {
+            const existing = storedSessions.get(snapshot.session_id)!;
+            storedSessions.set(snapshot.session_id, { ...existing, state: snapshot.state });
+          }
           return { ...snapshot } as T;
         }
 
@@ -658,19 +682,32 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             throw domainError("INVALID_INPUT", "Apenas uma sessão pausada pode ser retomada.");
           }
           snapshot = { ...snapshot, state: "ACTIVE_METADATA" };
+          if (snapshot.session_id && storedSessions.has(snapshot.session_id)) {
+            const existing = storedSessions.get(snapshot.session_id)!;
+            storedSessions.set(snapshot.session_id, { ...existing, state: snapshot.state });
+          }
           return { ...snapshot } as T;
         }
 
         case "session_stop": {
           const reason = (args.reason as StopReason | undefined) ?? "user_stopped";
+          const endedAtMs = Date.now();
           pendingPreview = null;
           snapshot = {
             ...snapshot,
             state: "OFF",
             mode: "OFF",
-            ended_at_ms: Date.now(),
+            ended_at_ms: endedAtMs,
             stop_reason: reason,
           };
+          if (snapshot.session_id && storedSessions.has(snapshot.session_id)) {
+            const existing = storedSessions.get(snapshot.session_id)!;
+            storedSessions.set(snapshot.session_id, {
+              ...existing,
+              ended_at: new Date(endedAtMs).toISOString(),
+              state: snapshot.state,
+            });
+          }
           return { ...snapshot } as T;
         }
 
@@ -695,6 +732,12 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
 
         case "activity_load_fixture_demo":
           intervals = buildFixtureIntervals();
+          storedSessions.set(FIXTURE_SESSION_ID, {
+            id: FIXTURE_SESSION_ID,
+            started_at: FIXTURE_STARTED_AT,
+            ended_at: FIXTURE_ENDED_AT,
+            state: "OFF",
+          });
           if (opportunities.length === 0) {
             opportunities = buildFixtureOpportunities();
           }
@@ -706,10 +749,11 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             captured_frames: 0,
             network_requests: 0,
             retention_policy: retentionPolicy,
-            sessions_count: intervals.length > 0 ? 1 : 0,
+            sessions_count: storedSessions.size,
             intervals_count: intervals.length,
             aggregates_count: intervals.length > 0 ? 5 : 0,
             opportunities_count: opportunities.length,
+            stored_sessions: Array.from(storedSessions.values()).map((s) => ({ ...s })),
             privacy_audit: [...privacyAudit],
             deletion_limitations_notice: MOCK_DELETION_NOTICE,
           };
@@ -717,7 +761,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
         }
 
         case "privacy_set_retention": {
-          const next = (args.retention as RetentionPolicy) ?? "days7";
+          const next = (args.retention as RetentionPolicy) ?? "days30";
           retentionPolicy = next;
           settings = { ...settings, retention_policy: next };
           pushAudit("retention_updated");
@@ -746,6 +790,13 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
 
           if (scope.kind === "session") {
             const targetSessionId = scope.session_id;
+            if (!storedSessions.has(targetSessionId)) {
+              throw domainError(
+                "INVALID_INPUT",
+                "Sessão selecionada não encontrada no armazenamento local.",
+              );
+            }
+            storedSessions.delete(targetSessionId);
             const beforeIntervals = intervals.length;
             const removedOppIds = new Set(
               opportunities
@@ -754,7 +805,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             );
             intervals = intervals.filter((i) => i.session_id !== targetSessionId);
             deletedIntervals = beforeIntervals - intervals.length;
-            deletedSessions = deletedIntervals > 0 || removedOppIds.size > 0 ? 1 : 0;
+            deletedSessions = 1;
             deletedAggregates = deletedIntervals > 0 ? 5 : 0;
             const beforeOpps = opportunities.length;
             opportunities = opportunities.filter((o) => o.session_id !== targetSessionId);
@@ -770,8 +821,9 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
           } else {
             deletedIntervals = intervals.length;
             deletedAggregates = intervals.length > 0 ? 5 : 0;
-            deletedSessions = intervals.length > 0 || opportunities.length > 0 ? 1 : 0;
+            deletedSessions = storedSessions.size;
             deletedOpportunities = opportunities.length;
+            storedSessions.clear();
             intervals = [];
             opportunities = [];
             trialRecords = [];
@@ -833,7 +885,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
                 detail: "Execução em modo usuário sem elevação nem serviço administrativo.",
               },
               {
-                key: "sqlite_wal_integrity",
+                key: "sqlite_wal_acl",
                 ok: true,
                 detail: "SQLite WAL, ACL local e integrity_check aprovados.",
               },
