@@ -1,0 +1,10 @@
+[package]
+name = "second-sight-visual-spike"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Second Sight — spike visual isolado (ADR-004). Desligado por padrão: compilado só com a feature `visual_spike` do shell."
+
+[dependencies]

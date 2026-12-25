@@ -1,0 +1,10 @@
+[package]
+name = "second-sight-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Second Sight — exportação manual MD/JSON/CSV (esqueleto em S01; implementação em S06)"
+
+[dependencies]
