@@ -72,6 +72,9 @@ pub fn run() {
             ipc::session::session_reset_safe_off,
             ipc::session::session_list_known_safe_apps,
             ipc::session::tray_get_status,
+            ipc::activity::activity_get_dashboard_summary,
+            ipc::activity::activity_list_intervals,
+            ipc::activity::activity_load_fixture_demo,
         ])
         .build(tauri::generate_context!())
         .expect("falha ao construir o Second Sight");
