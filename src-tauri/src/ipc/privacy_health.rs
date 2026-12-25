@@ -439,6 +439,8 @@ pub(crate) fn execute_delete_data_on_state(
             state.clear_all_ephemeral_insights();
         }
     }
+    // Reidrata revisões/descartes/notas que permaneceram no SQLite (ex.: exclusão de 0 linhas ou outra sessão).
+    state.reload_persisted_reviews();
     Ok(result)
 }
 
@@ -1534,5 +1536,111 @@ mod tests {
         assert!(!export_path.exists());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn v3_bloq1_delete_older_than_preserves_dismissed_review_and_note_in_memory() {
+        use crate::ipc::activity::seed_fixture_demo;
+        use crate::ipc::insights::{apply_opportunity_review_on_state, compute_opportunities_list};
+        use second_sight_core::FeedbackVerdict;
+
+        let state = AppState::new_in_memory();
+        let fixture_id = seed_fixture_demo(&state.storage).expect("seed fixture");
+
+        let before = {
+            let mut engine = state.pattern_engine.lock().expect("lock engine");
+            let review = state.review_manager.lock().expect("lock review");
+            compute_opportunities_list(&state.storage, &mut engine, &review, Some(fixture_id))
+                .expect("list before")
+        };
+        assert!(before.len() >= 2);
+        let dismissed_id = before[0].id.clone();
+
+        apply_opportunity_review_on_state(
+            &state,
+            &dismissed_id,
+            FeedbackVerdict::Dismiss,
+            Some("minha nota".to_owned()),
+        )
+        .expect("dismiss with note");
+
+        let after_dismiss = {
+            let mut engine = state.pattern_engine.lock().expect("lock engine");
+            let review = state.review_manager.lock().expect("lock review");
+            compute_opportunities_list(&state.storage, &mut engine, &review, Some(fixture_id))
+                .expect("list after dismiss")
+        };
+        assert!(after_dismiss.iter().all(|o| o.id != dismissed_id));
+
+        // Excluir >7 dias (0 linhas apagadas) NÃO pode fazer a sugestão descartada voltar nem perder a nota!
+        let del =
+            execute_delete_data_on_state(&state, DeleteScopeDto::OlderThanDays { days: 7 }, true)
+                .expect("delete older than 7d");
+        assert_eq!(del.report.deleted_sessions, 0);
+
+        let after_delete = {
+            let mut engine = state.pattern_engine.lock().expect("lock engine");
+            let review = state.review_manager.lock().expect("lock review");
+            compute_opportunities_list(&state.storage, &mut engine, &review, Some(fixture_id))
+                .expect("list after delete")
+        };
+        assert!(
+            after_delete.iter().all(|o| o.id != dismissed_id),
+            "sugestão descartada não pode reaparecer após exclusão que não a removeu"
+        );
+        let persisted = state
+            .storage
+            .list_persisted_reviews()
+            .expect("persisted reviews");
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].note.as_deref(), Some("minha nota"));
+    }
+
+    #[test]
+    fn v3_bloq2_seed_fixture_demo_recreates_intervals_after_retention_cleanup() {
+        use crate::ipc::activity::{compute_dashboard_summary, seed_fixture_demo};
+        use crate::ipc::insights::compute_opportunities_list;
+        use second_sight_core::SessionState;
+
+        let state = AppState::new_in_memory();
+        let fixture_id = seed_fixture_demo(&state.storage).expect("seed initial");
+        assert!(!state
+            .storage
+            .list_intervals(fixture_id)
+            .expect("intervals")
+            .is_empty());
+
+        // Retenção EndOfSession limpa os intervalos/agregados mantendo a linha em sessions.
+        let ret = apply_retention_setting_on_state(&state, RetentionPolicy::EndOfSession)
+            .expect("set EndOfSession");
+        assert!(ret.deleted_intervals > 0);
+        assert!(state
+            .storage
+            .list_intervals(fixture_id)
+            .expect("intervals after eos")
+            .is_empty());
+
+        // Troca de volta para Days30 e recarrega a demonstração sintética: deve repovoar intervalos e oportunidades!
+        apply_retention_setting_on_state(&state, RetentionPolicy::Days30).expect("set Days30");
+        let reloaded_id = seed_fixture_demo(&state.storage).expect("reseed after retention");
+        assert_eq!(reloaded_id, fixture_id);
+        let intervals_after = state
+            .storage
+            .list_intervals(fixture_id)
+            .expect("intervals after reseed");
+        assert!(!intervals_after.is_empty());
+
+        let summary =
+            compute_dashboard_summary(&state.storage, SessionState::Off, Some(fixture_id))
+                .expect("summary");
+        assert!(summary.total_ms > 0);
+
+        let opps = {
+            let mut engine = state.pattern_engine.lock().expect("lock engine");
+            let review = state.review_manager.lock().expect("lock review");
+            compute_opportunities_list(&state.storage, &mut engine, &review, Some(fixture_id))
+                .expect("opps after reseed")
+        };
+        assert!(!opps.is_empty());
     }
 }

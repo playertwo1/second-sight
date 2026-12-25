@@ -9,8 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use second_sight_core::{
-    ActivityInterval, ActivityState, AppProfile, ConsentMode, ConsentRecord, DomainError,
-    ObservationQuality, OpaqueAppId, SessionState, StopReason, KNOWN_SAFE_APP_KEYS, POLICY_VERSION,
+    ActivityInterval, ActivityState, AppProfile, ConsentMode, ConsentRecord, DeleteScope,
+    DomainError, ObservationQuality, OpaqueAppId, PrivacyService, SessionState, StopReason,
+    KNOWN_SAFE_APP_KEYS, POLICY_VERSION,
 };
 use second_sight_storage::{current_utc_iso, Storage, StoredSession};
 use serde::{Deserialize, Serialize};
@@ -336,11 +337,19 @@ pub(crate) fn compute_interval_list(
 
 pub(crate) fn seed_fixture_demo(storage: &Storage) -> Result<Uuid, DomainError> {
     let session_id = Uuid::parse_str(FIXTURE_SESSION_ID).expect("UUID fixture válido");
-    if storage.get_session(session_id)?.is_some() {
-        return Ok(session_id);
+    let mut existing_consent_id: Option<Uuid> = None;
+    if let Some(existing) = storage.get_session(session_id)? {
+        if !storage.list_intervals(session_id)?.is_empty() {
+            return Ok(session_id);
+        }
+        // A sessão existia mas seus intervalos já expiraram na retenção: recria a demonstração.
+        existing_consent_id = Some(existing.consent_id);
+        let _ = storage.delete(DeleteScope::Session { session_id }, true)?;
     }
 
-    let consent_id = Uuid::parse_str(FIXTURE_CONSENT_ID).expect("UUID consentimento fixture");
+    let consent_id = existing_consent_id.unwrap_or_else(|| {
+        Uuid::parse_str(FIXTURE_CONSENT_ID).expect("UUID consentimento fixture")
+    });
     let now_iso = current_utc_iso();
     let allowed_keys = ["editor", "explorer", "terminal_fixture"];
     let mut allowed_ids = BTreeSet::new();
@@ -358,16 +367,18 @@ pub(crate) fn seed_fixture_demo(storage: &Storage) -> Result<Uuid, DomainError> 
         })?;
     }
 
-    storage.insert_consent_record(&ConsentRecord {
-        id: consent_id,
-        scope_version: 1,
-        mode: ConsentMode::Metadata,
-        approved_at: now_iso.clone(),
-        expires_at: now_iso.clone(),
-        revoked_at: None,
-        policy_version: POLICY_VERSION.to_owned(),
-        allowed_app_ids: allowed_ids,
-    })?;
+    if existing_consent_id.is_none() {
+        storage.insert_consent_record(&ConsentRecord {
+            id: consent_id,
+            scope_version: 1,
+            mode: ConsentMode::Metadata,
+            approved_at: now_iso.clone(),
+            expires_at: now_iso.clone(),
+            revoked_at: None,
+            policy_version: POLICY_VERSION.to_owned(),
+            allowed_app_ids: allowed_ids,
+        })?;
+    }
 
     // Sessão determinística de 15 minutos (900_000 ms) com intervalos reais que satisfazem:
     // - R01@1: >= 4 alternâncias adjacentes `editor <-> explorer` em janela de 10 min (>= 5 min ativos);
