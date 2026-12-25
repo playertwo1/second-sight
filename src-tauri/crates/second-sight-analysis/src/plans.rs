@@ -18,23 +18,62 @@ pub const SAFE_TEMPLATE_IDS: &[&str] = &[
 ];
 
 /// Padrões simples de pipeline/injeção bloqueados em descrições voluntárias (`AC15`).
-const BLOCKED_SHELL_TARGETS: &[&str] = &[
-    "bash",
-    "sh",
-    "zsh",
-    "pwsh",
-    "powershell",
-    "iex",
-    "cmd",
-    "bash.exe",
-    "sh.exe",
-    "pwsh.exe",
-    "powershell.exe",
-    "cmd.exe",
-];
+const BLOCKED_SHELL_TARGETS: &[&str] = &["bash", "sh", "zsh", "pwsh", "powershell", "iex", "cmd"];
+
+const SHELL_EXECUTABLES: &[&str] = &["bash", "sh", "zsh", "pwsh", "powershell", "cmd"];
 
 fn clean_token(raw: &str) -> &str {
-    raw.trim_matches(|c: char| matches!(c, '(' | ')' | '\'' | '"' | '`' | ',' | ';'))
+    raw.trim_matches(|c: char| {
+        matches!(
+            c,
+            '(' | ')' | '{' | '}' | '\'' | '"' | '`' | ',' | ';' | '&' | '!' | '@'
+        )
+    })
+}
+
+/// Normaliza o nome de um comando removendo prefixos de substituição (`$(`, `{`, `&`),
+/// caminho (`/bin/rm`, `C:\...\format.com`), sufixo executável (`.exe`, `.com`, `.bat`, `.cmd`, `.ps1`)
+/// e separando flags coladas com `/` (`del/s/q` -> `("del", Some("/s/q"))`).
+fn split_command_and_inline_flags(raw: &str) -> (&str, Option<&str>) {
+    let mut t = clean_token(raw);
+    while let Some(stripped) = t.strip_prefix("$(") {
+        t = clean_token(stripped);
+    }
+    while let Some(stripped) = t.strip_prefix('<') {
+        t = clean_token(stripped);
+    }
+    t = t.trim_start_matches(['$', '{', '(', '&']);
+    t = t.trim_end_matches([')', '}']);
+
+    // Caminho absoluto/relativo com `\` ou começando com `/` ou contendo `/bin/` etc.
+    let (cmd_part, inline_flags) = if t.starts_with('/') || t.contains('\\') {
+        let base = t.rsplit(['/', '\\']).next().unwrap_or(t);
+        (base, None)
+    } else if let Some(slash_idx) = t.find('/') {
+        let head = &t[..slash_idx];
+        let tail = &t[slash_idx..];
+        if matches!(
+            head,
+            "del" | "erase" | "rd" | "rmdir" | "format" | "cipher" | "shutdown" | "taskkill"
+        ) {
+            (head, Some(tail))
+        } else {
+            let base = t.rsplit('/').next().unwrap_or(t);
+            (base, None)
+        }
+    } else {
+        (t, None)
+    };
+
+    let cmd_no_ext = cmd_part
+        .strip_suffix(".exe")
+        .or_else(|| cmd_part.strip_suffix(".com"))
+        .or_else(|| cmd_part.strip_suffix(".bat"))
+        .or_else(|| cmd_part.strip_suffix(".cmd"))
+        .or_else(|| cmd_part.strip_suffix(".ps1"))
+        .unwrap_or(cmd_part);
+
+    (cmd_no_ext, inline_flags)
 }
 
 fn is_rm_destructive_flag(token: &str) -> bool {
@@ -54,10 +93,22 @@ fn is_rm_destructive_flag(token: &str) -> bool {
     false
 }
 
+/// PowerShell aceita prefixos de parâmetros: `-r`, `-re`, `-rec`..`-recurse` e `-fo`..`-force`.
 fn is_ps_destructive_flag(token: &str) -> bool {
     let t = clean_token(token);
     let base = t.split_once(':').map_or(t, |(name, _)| name);
-    matches!(base, "-recurse" | "-force")
+    if let Some(flag) = base.strip_prefix('-') {
+        if !flag.is_empty() && "recurse".starts_with(flag) {
+            return true;
+        }
+        if flag.len() >= 2 && "force".starts_with(flag) {
+            return true;
+        }
+        if flag == "removedata" || flag == "removeoem" {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_cmd_destructive_flag(token: &str) -> bool {
@@ -71,7 +122,7 @@ fn is_cmd_destructive_flag(token: &str) -> bool {
 fn is_format_arg(token: &str) -> bool {
     let t = clean_token(token);
     let bytes = t.as_bytes();
-    let is_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let is_drive = bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
     let is_flag = matches!(t, "/q" | "/x" | "/y")
         || t.starts_with("/fs:")
         || t.starts_with("/v:")
@@ -86,15 +137,18 @@ fn is_destructive_iex_call(lower: &str) -> bool {
         let start = search_from + rel;
         let end = start + 3;
         let before_ok = start == 0
-            || !bytes[start - 1].is_ascii_alphanumeric()
+            || (!bytes[start - 1].is_ascii_alphanumeric()
                 && bytes[start - 1] != b'_'
-                && bytes[start - 1] != b'-';
-        if before_ok {
+                && bytes[start - 1] != b'-');
+        let after_ok = end == bytes.len()
+            || (!bytes[end].is_ascii_alphanumeric() && bytes[end] != b'_' && bytes[end] != b'-');
+        if before_ok && after_ok {
             let mut idx = end;
             while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
                 idx += 1;
             }
-            if idx < bytes.len() && bytes[idx] == b'(' {
+            // `iex(...)`, `iex $(...)`, `iex $var`, ou `| iex` / `| & iex` (tratado no segmento).
+            if idx < bytes.len() && matches!(bytes[idx], b'(' | b'$' | b'\'' | b'"') {
                 return true;
             }
         }
@@ -103,10 +157,26 @@ fn is_destructive_iex_call(lower: &str) -> bool {
     false
 }
 
+fn has_shell_remote_or_subst_exec(rest: &[&str], segment: &str) -> bool {
+    let has_exec_flag = rest
+        .iter()
+        .any(|t| matches!(*t, "-c" | "/c" | "-command" | "-encodedcommand" | "-enc"));
+    let has_subst_or_remote = segment.contains("$(")
+        || segment.contains("<(")
+        || segment.contains("curl")
+        || segment.contains("wget")
+        || segment.contains("iwr")
+        || segment.contains("invoke-webrequest")
+        || segment.contains("http://")
+        || segment.contains("https://");
+    (has_exec_flag && has_subst_or_remote) || segment.contains("<(")
+}
+
 fn has_destructive_command_segment(segment: &str, after_pipe: bool) -> bool {
-    let tokens: Vec<&str> = segment
-        .split_whitespace()
-        .map(clean_token)
+    let raw_tokens: Vec<&str> = segment.split_whitespace().collect();
+    let tokens: Vec<&str> = raw_tokens
+        .iter()
+        .map(|t| clean_token(t))
         .filter(|t| !t.is_empty())
         .collect();
     if tokens.is_empty() {
@@ -115,44 +185,102 @@ fn has_destructive_command_segment(segment: &str, after_pipe: bool) -> bool {
 
     if after_pipe {
         let mut idx = 0;
-        while idx < tokens.len() && matches!(tokens[idx], "sudo" | "env") {
-            idx += 1;
+        while idx < tokens.len() {
+            let (cmd, _) = split_command_and_inline_flags(tokens[idx]);
+            if matches!(cmd, "sudo" | "env") || tokens[idx] == "&" {
+                idx += 1;
+                // Pula flags curtas de sudo/env (ex.: `sudo -E bash`, `sudo -u root bash`).
+                while idx < tokens.len() && tokens[idx].starts_with('-') {
+                    idx += 1;
+                }
+                continue;
+            }
+            break;
         }
         if let Some(target) = tokens.get(idx) {
-            if BLOCKED_SHELL_TARGETS.contains(target) {
+            let (norm_target, _) = split_command_and_inline_flags(target);
+            if BLOCKED_SHELL_TARGETS.contains(&norm_target) {
                 return true;
             }
         }
     }
 
-    for (idx, &tok) in tokens.iter().enumerate() {
-        let rest = &tokens[idx + 1..];
-        match tok {
-            "diskpart" | "bcdedit" | "invoke-expression" => return true,
-            "rm" if rest.iter().any(|t| is_rm_destructive_flag(t)) => return true,
-            "remove-item" | "ri" if rest.iter().any(|t| is_ps_destructive_flag(t)) => return true,
-            "del" | "erase" | "rd" | "rmdir" if rest.iter().any(|t| is_cmd_destructive_flag(t)) => {
+    for (idx, &raw_tok) in raw_tokens.iter().enumerate() {
+        let (cmd, inline_flags) = split_command_and_inline_flags(raw_tok);
+        let rest = &tokens[idx.saturating_add(1).min(tokens.len())..];
+        let has_cmd_flag = inline_flags.is_some_and(is_cmd_destructive_flag)
+            || rest.iter().any(|t| is_cmd_destructive_flag(t));
+        let has_ps_flag = rest.iter().any(|t| is_ps_destructive_flag(t));
+        let has_rm_flag = rest.iter().any(|t| is_rm_destructive_flag(t));
+
+        match cmd {
+            "diskpart" | "bcdedit" | "invoke-expression" | "format-volume" | "clear-disk"
+            | "initialize-disk" | "remove-partition" | "wipefs" => return true,
+            c if c == "mkfs" || c.starts_with("mkfs.") => return true,
+            "iex" if idx == 0 || !rest.is_empty() => return true,
+            "rm" if has_rm_flag || has_ps_flag => return true,
+            "remove-item" | "ri" if has_ps_flag || has_rm_flag => return true,
+            "del" | "erase" | "rd" | "rmdir" if has_cmd_flag || has_ps_flag => return true,
+            "format"
+                if inline_flags.is_some_and(is_format_arg)
+                    || rest.iter().any(|t| is_format_arg(t)) =>
+            {
                 return true;
             }
-            "format" if rest.iter().any(|t| is_format_arg(t)) => return true,
             "cipher"
-                if rest
-                    .iter()
-                    .any(|t| *t == "/w" || t.starts_with("/w:") || t.starts_with("/w/")) =>
+                if inline_flags
+                    .is_some_and(|f| f == "/w" || f.starts_with("/w:") || f.starts_with("/w/"))
+                    || rest
+                        .iter()
+                        .any(|t| *t == "/w" || t.starts_with("/w:") || t.starts_with("/w/")) =>
             {
                 return true;
             }
             "reg" if rest.first() == Some(&"delete") => return true,
-            "shutdown" if rest.iter().any(|t| matches!(*t, "/r" | "/s" | "/p")) => return true,
-            "taskkill" if rest.contains(&"/f") => return true,
+            "shutdown"
+                if inline_flags
+                    .is_some_and(|f| f.split('/').any(|p| matches!(p, "r" | "s" | "p")))
+                    || rest.iter().any(|t| matches!(*t, "/r" | "/s" | "/p")) =>
+            {
+                return true;
+            }
+            "taskkill"
+                if inline_flags.is_some_and(|f| f.split('/').any(|p| p == "f"))
+                    || rest.contains(&"/f") =>
+            {
+                return true;
+            }
             "delete" if rest.first() == Some(&"from") => return true,
             "drop" if matches!(rest.first(), Some(&"table" | &"database")) => return true,
             "truncate" if rest.first() == Some(&"table") => return true,
+            c if SHELL_EXECUTABLES.contains(&c)
+                && has_shell_remote_or_subst_exec(rest, segment) =>
+            {
+                return true;
+            }
             _ => {}
         }
     }
 
     false
+}
+
+fn contains_markdown_structure_injection(description: &str) -> bool {
+    description.contains("<!--")
+        || description.contains("-->")
+        || description.contains("```")
+        || description.contains("~~~")
+}
+
+fn escape_markdown_inline(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\\' | '#' | '`' | '<' | '>' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Implementação determinística e sem executor de [`CorePlanService`].
@@ -173,10 +301,11 @@ fn contains_destructive_pattern(text: &str) -> bool {
     }
 
     // Divide por separadores de pipeline/comando preservando detecção de `| <shell>`.
+    // Atenção: `| & iex` tem `&` após `|` (operador de chamada do PowerShell) — preserva `after_pipe` sobre `&`.
     let mut after_pipe = false;
     let mut start = 0usize;
     for (idx, ch) in lower.char_indices() {
-        if matches!(ch, '|' | ';' | '&') {
+        if matches!(ch, '|' | ';') {
             let segment = &lower[start..idx];
             if has_destructive_command_segment(segment, after_pipe) {
                 return true;
@@ -221,12 +350,13 @@ fn render_template(safe_template_id: &str, description: &str) -> (String, String
         ),
     };
 
+    let safe_description = escape_markdown_inline(description);
     let markdown = format!(
         "# {title}\n\n\
          > **Aviso:** O Second Sight **não executa** este plano automaticamente. \
          Este documento é apenas um rascunho revisável para execução manual pelo usuário.\n\n\
          ## Objetivo\n\
-         {description}\n\n\
+         - Tarefa declarada: {safe_description}\n\n\
          ## Entradas e saídas esperadas\n\
          - Entradas esperadas: apenas itens ou cópias explicitamente selecionados e autorizados pelo usuário.\n\
          - Saídas esperadas: resultado revisável produzido manualmente, sem efeitos colaterais não aprovados.\n\n\
@@ -267,6 +397,12 @@ impl CorePlanService for MarkdownPlanService {
         if description.is_empty() || description.chars().count() > MAX_PLAN_DESCRIPTION_LEN {
             return Err(DomainError::invalid_input(
                 "descrição voluntária vazia ou acima do limite permitido",
+            ));
+        }
+
+        if contains_markdown_structure_injection(description) {
+            return Err(DomainError::invalid_input(
+                "descrição contém delimitadores estruturais Markdown não permitidos",
             ));
         }
 
