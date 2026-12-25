@@ -19,8 +19,9 @@
 - `S03` e `S04` desbloqueadas em paralelo a partir dos traits congelados.
 - Nenhum acesso direto a rede, filesystem irrestrito ou APIs de captura visual dentro de `second-sight-core`.
 
-## Evidências (`CP2` — aguardando auditoria `claude-opus-5-6` high)
-- Commit integrado: `a5b1da9` (`feat(s02): implementar dominio, ConsentManager, PolicyEngine fail-closed e HardDenyList`).
+## Evidências (`CP2` — aguardando reauditoria v2 `claude-opus-5-6` high)
+- Commits integrados: `a5b1da9` (implementação inicial S02) e `66014e4` (correções `B1–B4` + observações `1–8` pós-auditoria v1).
+- Decisão fail-closed sobre shells genéricos (`SPEC.md` §3.1): `powershell`, `pwsh`, `cmd`, `wsl`, `bash`, `git-bash`, `wt`, `windowsterminal`, `conhost`, `docker`, etc. bloqueados por padrão na `HardDenyList`; `terminal_fixture` mantido permitido.
 - Módulos em `second-sight-core/src/`: `error.rs`, `sha256.rs`, `domain.rs`, `policy.rs`, `consent.rs`, `traits.rs`, `lib.rs` (`RunId` preservado) e `tests/s02_core.rs`.
 - `serde_json` movido para `[dev-dependencies]`; `cargo check --locked -p second-sight-core --all-targets` incluído no CI Windows.
-- `cargo fmt --all -- --check`, `cargo check --locked -p second-sight-core --all-targets`, `cargo check --locked -p second-sight-platform --all-targets`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` → `PASS` (52 testes: `second-sight-core` 4 unit + 15 integração, `second-sight-platform` 19, `synthetic-fixture` 14).
+- `cargo fmt --all -- --check`, `cargo check --locked -p second-sight-core --all-targets`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` → `PASS` (62 testes: `second-sight-core` 4 unit + 25 integração, `second-sight-platform` 19, `synthetic-fixture` 14).
