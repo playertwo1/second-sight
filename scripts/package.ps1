@@ -1,10 +1,6 @@
 # Second Sight - Empacotamento Windows per-user sem admin e manifesto SHA-256
 # NAO assina binarios e NAO publica releases automaticamente.
 
-param(
-    [switch]$BundleNsis
-)
-
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
@@ -20,7 +16,11 @@ try {
     $TauriConf = Get-Content (Join-Path $RepoRoot "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json
     $Version = [string]$TauriConf.version
     $OutDir = Join-Path $RepoRoot "dist-release"
-    if (-not (Test-Path $OutDir)) {
+
+    # Limpa artefatos antigos antes de copiar apenas os deste build
+    if (Test-Path $OutDir) {
+        Remove-Item -Path (Join-Path $OutDir "*") -Recurse -Force
+    } else {
         New-Item -ItemType Directory -Path $OutDir | Out-Null
     }
 
@@ -33,17 +33,21 @@ try {
         exit $LASTEXITCODE
     }
 
-    # 2. Build Rust release ou bundle Tauri NSIS per-user
-    if ($BundleNsis -and (Get-Command npx -ErrorAction SilentlyContinue)) {
-        Write-Host "Gerando bundle Tauri NSIS per-user..." -ForegroundColor Cyan
-        & npx tauri build --bundles nsis -- --locked
+    # 2. Bundle Tauri NSIS quando npx tauri estiver disponivel localmente; caso contrario, release com custom-protocol
+    $LocalTauriBin = Join-Path $RepoRoot "node_modules\.bin\tauri.cmd"
+    $HasNpx = $null -ne (Get-Command npx -ErrorAction SilentlyContinue)
+    $HasLocalTauri = (Test-Path $LocalTauriBin) -or ($null -ne (Get-Command tauri -ErrorAction SilentlyContinue))
+
+    if ($HasNpx -and $HasLocalTauri) {
+        Write-Host "Gerando bundle Tauri NSIS per-user (npx --no-install tauri build --bundles nsis)..." -ForegroundColor Cyan
+        & npx --no-install tauri build --bundles nsis -- --locked
         if ($LASTEXITCODE -ne 0) {
             Write-Host "[FAIL] tauri build falhou" -ForegroundColor Red
             exit $LASTEXITCODE
         }
     } else {
-        Write-Host "Compilando binario release (cargo build --release --locked -p second-sight)..." -ForegroundColor Cyan
-        & cargo build --release --locked -p second-sight
+        Write-Host "Compilando binario release com dist embutido (cargo build --release --locked -p second-sight --features tauri/custom-protocol)..." -ForegroundColor Cyan
+        & cargo build --release --locked -p second-sight --features tauri/custom-protocol
         if ($LASTEXITCODE -ne 0) {
             Write-Host "[FAIL] cargo build --release falhou" -ForegroundColor Red
             exit $LASTEXITCODE

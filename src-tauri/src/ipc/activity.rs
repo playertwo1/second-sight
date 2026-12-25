@@ -134,7 +134,7 @@ fn resolve_target_session(
         return storage.get_session(session_id);
     }
     let sessions = storage.list_sessions()?;
-    Ok(sessions.into_iter().last())
+    Ok(sessions.into_iter().next())
 }
 
 fn build_rhythm_buckets(intervals: &[ActivityInterval]) -> Vec<RhythmBucketDto> {
@@ -339,7 +339,7 @@ pub(crate) fn seed_fixture_demo(storage: &Storage) -> Result<Uuid, DomainError> 
 
     let consent_id = Uuid::parse_str(FIXTURE_CONSENT_ID).expect("UUID consentimento fixture");
     let now_iso = current_utc_iso();
-    let allowed_keys = ["code", "obsidian", "figma", "explorer", "notepad"];
+    let allowed_keys = ["editor", "explorer", "terminal_fixture"];
     let mut allowed_ids = BTreeSet::new();
 
     for key in allowed_keys {
@@ -366,7 +366,11 @@ pub(crate) fn seed_fixture_demo(storage: &Storage) -> Result<Uuid, DomainError> 
         allowed_app_ids: allowed_ids,
     })?;
 
-    let planned_ms = 60 * 60_000u64;
+    // Sessão determinística de 15 minutos (900_000 ms) com intervalos reais que satisfazem:
+    // - R01@1: >= 4 alternâncias adjacentes `editor <-> explorer` em janela de 10 min (>= 5 min ativos);
+    // - R02@1: >= 3 retornos curtos (< 30 s) a `editor` via `terminal_fixture`;
+    // - Idle (`EstimatedIdle`) e lacuna anônima `Unobserved` (`app_id: None`).
+    let planned_ms = 15 * 60_000u64;
     storage.create_session(&StoredSession {
         id: session_id,
         consent_id,
@@ -378,11 +382,9 @@ pub(crate) fn seed_fixture_demo(storage: &Storage) -> Result<Uuid, DomainError> 
         stop_reason: Some(StopReason::UserStopped),
     })?;
 
-    let code = OpaqueAppId::from_normalized_key("code");
-    let obsidian = OpaqueAppId::from_normalized_key("obsidian");
-    let figma = OpaqueAppId::from_normalized_key("figma");
+    let editor = OpaqueAppId::from_normalized_key("editor");
     let explorer = OpaqueAppId::from_normalized_key("explorer");
-    let notepad = OpaqueAppId::from_normalized_key("notepad");
+    let terminal = OpaqueAppId::from_normalized_key("terminal_fixture");
 
     let spec: &[(
         Option<OpaqueAppId>,
@@ -391,80 +393,118 @@ pub(crate) fn seed_fixture_demo(storage: &Storage) -> Result<Uuid, DomainError> 
         ActivityState,
         ObservationQuality,
     )] = &[
+        // R01@1: 6 alternâncias adjacentes `editor <-> explorer` em [60s, 360s].
         (
-            Some(code),
+            Some(editor),
             0,
-            600_000,
-            ActivityState::Active,
-            ObservationQuality::Observed,
-        ),
-        (
-            Some(obsidian),
-            600_000,
-            900_000,
-            ActivityState::Active,
-            ObservationQuality::Observed,
-        ),
-        (
-            None,
-            900_000,
-            1_080_000,
-            ActivityState::Unobserved,
-            ObservationQuality::Gap,
-        ),
-        (
-            Some(code),
-            1_080_000,
-            1_740_000,
+            60_000,
             ActivityState::Active,
             ObservationQuality::Observed,
         ),
         (
             Some(explorer),
-            1_740_000,
-            1_860_000,
+            60_000,
+            120_000,
             ActivityState::Active,
             ObservationQuality::Observed,
         ),
         (
-            Some(figma),
-            1_860_000,
-            2_340_000,
+            Some(editor),
+            120_000,
+            180_000,
             ActivityState::Active,
             ObservationQuality::Observed,
         ),
+        (
+            Some(explorer),
+            180_000,
+            240_000,
+            ActivityState::Active,
+            ObservationQuality::Observed,
+        ),
+        (
+            Some(editor),
+            240_000,
+            300_000,
+            ActivityState::Active,
+            ObservationQuality::Observed,
+        ),
+        (
+            Some(explorer),
+            300_000,
+            360_000,
+            ActivityState::Active,
+            ObservationQuality::Observed,
+        ),
+        (
+            Some(editor),
+            360_000,
+            405_000,
+            ActivityState::Active,
+            ObservationQuality::Observed,
+        ),
+        // R02@1: 3 retornos curtos (< 30 s) a `editor` via `terminal_fixture`.
+        (
+            Some(terminal),
+            405_000,
+            420_000,
+            ActivityState::Active,
+            ObservationQuality::Observed,
+        ),
+        (
+            Some(editor),
+            420_000,
+            465_000,
+            ActivityState::Active,
+            ObservationQuality::Observed,
+        ),
+        (
+            Some(terminal),
+            465_000,
+            483_000,
+            ActivityState::Active,
+            ObservationQuality::Observed,
+        ),
+        (
+            Some(editor),
+            483_000,
+            528_000,
+            ActivityState::Active,
+            ObservationQuality::Observed,
+        ),
+        (
+            Some(terminal),
+            528_000,
+            540_000,
+            ActivityState::Active,
+            ObservationQuality::Observed,
+        ),
+        (
+            Some(editor),
+            540_000,
+            600_000,
+            ActivityState::Active,
+            ObservationQuality::Observed,
+        ),
+        // Idle + lacuna anônima (`app_id: None`) + retorno final ao editor.
         (
             None,
-            2_340_000,
-            2_520_000,
+            600_000,
+            720_000,
             ActivityState::Idle,
             ObservationQuality::EstimatedIdle,
         ),
         (
-            Some(code),
-            2_520_000,
-            3_000_000,
-            ActivityState::Active,
-            ObservationQuality::Observed,
-        ),
-        (
             None,
-            3_000_000,
-            3_180_000,
+            720_000,
+            810_000,
             ActivityState::Unobserved,
             ObservationQuality::Gap,
         ),
         (
-            Some(notepad),
-            3_180_000,
-            3_360_000,
-            ActivityState::Active,
-            ObservationQuality::Observed,
-        ),
-        (
-            Some(obsidian),
-            3_360_000,
-            3_600_000,
+            Some(editor),
+            810_000,
+            900_000,
             ActivityState::Active,
             ObservationQuality::Observed,
         ),
@@ -554,10 +594,10 @@ mod tests {
         let summary = compute_dashboard_summary(&storage, SessionState::Off, Some(first_id))
             .expect("summary");
         assert_eq!(summary.data_source, "fixture_demo");
-        assert_eq!(summary.total_ms, 3_600_000);
-        assert!(summary.unobserved_ms > 0);
-        assert!(summary.idle_ms > 0);
-        assert!(summary.active_ms > 0);
+        assert_eq!(summary.total_ms, 900_000);
+        assert_eq!(summary.unobserved_ms, 90_000);
+        assert_eq!(summary.idle_ms, 120_000);
+        assert_eq!(summary.active_ms, 690_000);
         assert_eq!(summary.coverage_pct, 90);
         assert!(!summary.app_breakdown.is_empty());
         assert_eq!(summary.rhythm_buckets.len(), 12);
@@ -578,7 +618,7 @@ mod tests {
         }
 
         let intervals = compute_interval_list(&storage, Some(first_id)).expect("intervals");
-        assert_eq!(intervals.len(), 11);
+        assert_eq!(intervals.len(), 16);
         for pair in intervals.windows(2) {
             assert_eq!(pair[0].end_ms, pair[1].start_ms);
         }
@@ -586,7 +626,7 @@ mod tests {
             .iter()
             .filter(|i| i.state == ActivityState::Unobserved)
             .collect();
-        assert_eq!(gaps.len(), 2);
+        assert_eq!(gaps.len(), 1);
         for gap in gaps {
             assert!(gap.app_id.is_none());
             assert!(gap.app_key.is_none());

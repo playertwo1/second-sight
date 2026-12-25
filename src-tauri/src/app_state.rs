@@ -3,7 +3,7 @@
 //! A UI nunca é autoridade de permissão: toda transição de sessão, evento de SO
 //! e checagem de saúde do indicador passa pelo [`ConsentManager`] em Rust.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -22,7 +22,7 @@ use second_sight_storage::Storage;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::ipc::insights::PendingExportMap;
+use crate::ipc::insights::PendingExportQueue;
 
 type SessionEventCallback = Arc<dyn Fn(&SessionSnapshot) + Send + Sync>;
 
@@ -172,13 +172,15 @@ pub struct AppState {
     pub consent: Arc<ConsentManager<SharedClock>>,
     pub clock: Arc<SystemMonotonicClock>,
     pub storage: Arc<Storage>,
+    pub storage_is_file_backed: bool,
     pub pattern_engine: Mutex<DeterministicPatternEngine>,
-    pub review_manager: Arc<ReviewManager>,
+    pub review_manager: Mutex<ReviewManager>,
     pub shortcut_catalog: Arc<InMemoryShortcutCatalog>,
-    pub trial_service: Arc<InMemoryTrialService>,
+    pub trial_service: Mutex<InMemoryTrialService>,
     pub plan_service: Arc<MarkdownPlanService>,
     pub plans_store: Mutex<Vec<AutomationPlan>>,
-    pub pending_exports: Mutex<PendingExportMap>,
+    pub(crate) pending_exports: Mutex<PendingExportQueue>,
+    pub opp_sessions: Mutex<BTreeMap<Uuid, Uuid>>,
     listener: Arc<Mutex<ListenerSlot>>,
     listener_healthy: Arc<AtomicBool>,
     on_event_cb: Mutex<Option<SessionEventCallback>>,
@@ -206,8 +208,34 @@ impl Drop for AppState {
 impl AppState {
     /// Inicializa o estado com `ConsentManager` em `OFF` e política carregando
     /// apenas o catálogo positivo padrão (`KNOWN_SAFE_APP_KEYS`).
+    ///
+    /// Tenta abrir o banco SQLite WAL com ACL Win32 em `%LOCALAPPDATA%\SecondSight\data\second_sight.db`;
+    /// apenas em caso de falha recai para armazenamento em memória (`storage_is_file_backed = false`).
     #[must_use]
     pub fn new() -> Self {
+        let (storage, storage_is_file_backed) = match Storage::open_default() {
+            Ok(file_storage) => (Arc::new(file_storage), true),
+            Err(_) => (
+                Arc::new(
+                    Storage::open_in_memory().expect("falha ao inicializar armazenamento local"),
+                ),
+                false,
+            ),
+        };
+        Self::with_storage(storage, storage_is_file_backed)
+    }
+
+    /// Inicializa o estado isolado em memória (para testes unitários).
+    #[must_use]
+    pub fn new_in_memory() -> Self {
+        let storage =
+            Arc::new(Storage::open_in_memory().expect("falha ao inicializar armazenamento local"));
+        Self::with_storage(storage, false)
+    }
+
+    /// Inicializa o estado com uma instância explícita de [`Storage`].
+    #[must_use]
+    pub fn with_storage(storage: Arc<Storage>, storage_is_file_backed: bool) -> Self {
         let (shared_clock, clock) = SharedClock::new();
         let allowed_keys: BTreeSet<String> = KNOWN_SAFE_APP_KEYS
             .iter()
@@ -215,20 +243,20 @@ impl AppState {
             .collect();
         let policy = PolicyConfig::new(allowed_keys);
         let consent = Arc::new(ConsentManager::new(shared_clock, policy));
-        let storage =
-            Arc::new(Storage::open_in_memory().expect("falha ao inicializar armazenamento local"));
 
         Self {
             consent,
             clock,
             storage,
+            storage_is_file_backed,
             pattern_engine: Mutex::new(DeterministicPatternEngine::new()),
-            review_manager: Arc::new(ReviewManager::new()),
+            review_manager: Mutex::new(ReviewManager::new()),
             shortcut_catalog: Arc::new(InMemoryShortcutCatalog::with_seed()),
-            trial_service: Arc::new(InMemoryTrialService::new()),
+            trial_service: Mutex::new(InMemoryTrialService::new()),
             plan_service: Arc::new(MarkdownPlanService::new()),
             plans_store: Mutex::new(Vec::new()),
-            pending_exports: Mutex::new(PendingExportMap::new()),
+            pending_exports: Mutex::new(PendingExportQueue::new()),
+            opp_sessions: Mutex::new(BTreeMap::new()),
             listener: Arc::new(Mutex::new(ListenerSlot {
                 generation: 0,
                 listener: None,
@@ -240,6 +268,69 @@ impl AppState {
             quitting: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             fail_listener_start: AtomicBool::new(false),
+        }
+    }
+
+    /// Limpa todo o estado efêmero em memória de insights, revisões, ensaios,
+    /// planos rascunhados e previews de exportação pendentes (`AC17`).
+    pub fn clear_all_ephemeral_insights(&self) {
+        if let Ok(mut guard) = self.review_manager.lock() {
+            *guard = ReviewManager::new();
+        }
+        if let Ok(mut guard) = self.trial_service.lock() {
+            *guard = InMemoryTrialService::new();
+        }
+        if let Ok(mut guard) = self.plans_store.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.pending_exports.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.pattern_engine.lock() {
+            *guard = DeterministicPatternEngine::new();
+        }
+        if let Ok(mut guard) = self.opp_sessions.lock() {
+            guard.clear();
+        }
+    }
+
+    /// Invalida todos os previews de exportação pendentes e limpa estado efêmero
+    /// associado a uma sessão removida (`AC17`).
+    ///
+    /// Fail-closed: como `ReviewManager` e `InMemoryTrialService` não expõem
+    /// remoção granular por sessão, qualquer sessão excluída também reinicia
+    /// esses caches e o motor de padrões para evitar resíduos em memória.
+    pub fn clear_session_ephemeral_insights(&self, session_id: Uuid) {
+        if let Ok(mut guard) = self.pending_exports.lock() {
+            guard.clear();
+        }
+        let removed_opps: BTreeSet<Uuid> = if let Ok(mut map) = self.opp_sessions.lock() {
+            let ids: BTreeSet<Uuid> = map
+                .iter()
+                .filter_map(|(opp_id, sid)| (*sid == session_id).then_some(*opp_id))
+                .collect();
+            for id in &ids {
+                map.remove(id);
+            }
+            ids
+        } else {
+            BTreeSet::new()
+        };
+        if let Ok(mut plans) = self.plans_store.lock() {
+            if removed_opps.is_empty() {
+                plans.clear();
+            } else {
+                plans.retain(|p| !removed_opps.contains(&p.task_id));
+            }
+        }
+        if let Ok(mut guard) = self.review_manager.lock() {
+            *guard = ReviewManager::new();
+        }
+        if let Ok(mut guard) = self.trial_service.lock() {
+            *guard = InMemoryTrialService::new();
+        }
+        if let Ok(mut guard) = self.pattern_engine.lock() {
+            *guard = DeterministicPatternEngine::new();
         }
     }
 
@@ -529,7 +620,7 @@ mod tests {
 
     #[test]
     fn b1_listener_start_failure_forces_safe_off_and_notifies_tray() {
-        let state = AppState::new();
+        let state = AppState::new_in_memory();
         state.fail_listener_start.store(true, Ordering::Release);
 
         let notified = Arc::new(Mutex::new(Vec::<SessionState>::new()));
@@ -551,7 +642,7 @@ mod tests {
 
     #[test]
     fn b1_dead_listener_keeps_safe_off_until_listener_is_recreated() {
-        let state = AppState::new();
+        let state = AppState::new_in_memory();
         let notified = Arc::new(Mutex::new(Vec::<SessionState>::new()));
         let notified_cb = Arc::clone(&notified);
         state.start_session_listener(move |snap| {
@@ -630,7 +721,7 @@ mod tests {
 
     #[test]
     fn b1_quitting_suppresses_fatal_tray_callback() {
-        let state = AppState::new();
+        let state = AppState::new_in_memory();
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_cb = Arc::clone(&calls);
         state.start_session_listener(move |_| {

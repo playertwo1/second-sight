@@ -19,7 +19,11 @@ try {
     $Os = [System.Environment]::OSVersion
     if ($Os.Platform -eq [System.PlatformID]::Win32NT) {
         $Build = $Os.Version.Build
-        Write-Host ("[PASS] Windows detectado (build {0})" -f $Build) -ForegroundColor Green
+        if ($Build -ge 22000) {
+            Write-Host ("[PASS] Windows 11 detectado (build {0})" -f $Build) -ForegroundColor Green
+        } else {
+            Write-Host ("[WARN] Windows detectado abaixo do alvo Windows 11 (build {0}; recomendado >= 22000)" -f $Build) -ForegroundColor Yellow
+        }
     } else {
         Write-Host "[FAIL] Plataforma nao suportada (requer Windows 11 x64)" -ForegroundColor Red
         exit 1

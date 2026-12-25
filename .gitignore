@@ -1,6 +1,7 @@
 # Build & dependencies (futuro Tauri v2 + Rust + React/Vite)
 node_modules/
 dist/
+dist-release/
 build/
 .vite/
 target/

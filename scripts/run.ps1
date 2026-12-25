@@ -36,8 +36,8 @@ try {
         exit $LASTEXITCODE
     }
 
-    Write-Host "Iniciando aplicativo local (cargo run --locked -p second-sight)..." -ForegroundColor Cyan
-    & cargo run --locked -p second-sight
+    Write-Host "Iniciando aplicativo local (cargo run --locked -p second-sight --features tauri/custom-protocol)..." -ForegroundColor Cyan
+    & cargo run --locked -p second-sight --features tauri/custom-protocol
     exit $LASTEXITCODE
 } finally {
     Pop-Location
