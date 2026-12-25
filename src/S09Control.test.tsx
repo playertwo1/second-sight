@@ -1,8 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { setIpcTransport } from "./ipc/client";
+import { setFileDialogProvider } from "./ipc/fileDialog";
 import { createMockIpcTransport } from "./ipc/mockRuntime";
+import type { IpcTransport } from "./ipc/types";
 
 describe("Second Sight S09 — Telas 10-11, Privacidade, Ajustes e Doctor", () => {
   beforeEach(() => {
@@ -12,6 +14,8 @@ describe("Second Sight S09 — Telas 10-11, Privacidade, Ajustes e Doctor", () =
   afterEach(() => {
     cleanup();
     setIpcTransport(null);
+    setFileDialogProvider(null);
+    vi.useRealTimers();
     delete document.documentElement.dataset.highContrast;
     delete document.documentElement.dataset.reducedMotion;
   });
@@ -275,5 +279,193 @@ describe("Second Sight S09 — Telas 10-11, Privacidade, Ajustes e Doctor", () =
     expect(
       (screen.getByRole("button", { name: "Confirmar exclusão" }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+
+  it("coalesce rapid CPU slider drag and keyboard changes into single settingsUpdate calls without disabling mid-drag", async () => {
+    const base = createMockIpcTransport({ preloadFixture: true });
+    const updateCalls: Array<Record<string, unknown>> = [];
+    const deferred: { resolve: (() => void) | null } = { resolve: null };
+    let holdNextSave = false;
+
+    const trackedTransport: IpcTransport = {
+      async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+        if (command === "settings_update") {
+          updateCalls.push((args?.patch as Record<string, unknown>) ?? {});
+          if (holdNextSave) {
+            holdNextSave = false;
+            await new Promise<void>((resolve) => {
+              deferred.resolve = resolve;
+            });
+          }
+        }
+        return base.invoke<T>(command, args);
+      },
+    };
+    setIpcTransport(trackedTransport);
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /11\s*Ajustes/i }));
+
+    const slider = (await screen.findByRole("slider")) as HTMLInputElement;
+    await waitFor(() => {
+      expect(slider.disabled).toBe(false);
+    });
+
+    // Continuous pointer drag: multiple onChange events must not trigger IPC or disable slider.
+    holdNextSave = true;
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: "7" } });
+    fireEvent.change(slider, { target: { value: "10" } });
+    fireEvent.change(slider, { target: { value: "14" } });
+
+    expect(screen.getByTestId("cpu-slider-value").textContent).toBe("14%");
+    expect(slider.disabled).toBe(false);
+    expect(updateCalls).toHaveLength(0);
+
+    // Releasing pointer commits once, shows subtle inline indicator, and keeps slider enabled while saving.
+    fireEvent.pointerUp(slider);
+    await waitFor(() => {
+      expect(updateCalls).toHaveLength(1);
+      expect(updateCalls[0]).toEqual({ cpu_limit_pct: 14 });
+      expect(screen.getByTestId("cpu-slider-saving").textContent).toContain("Salvando");
+    });
+    expect(slider.disabled).toBe(false);
+
+    // Finish in-flight save and confirm persistence summary updates.
+    deferred.resolve?.();
+    await waitFor(() => {
+      expect(screen.queryByTestId("cpu-slider-saving")).toBeNull();
+      expect(screen.getByTestId("settings-persistence-summary").textContent).toContain("CPU ≤ 14%");
+    });
+
+    // Rapid keyboard adjustments coalesce via 300ms debounce into a single settingsUpdate call.
+    vi.useFakeTimers();
+    fireEvent.change(slider, { target: { value: "15" } });
+    fireEvent.change(slider, { target: { value: "16" } });
+    fireEvent.change(slider, { target: { value: "18" } });
+    expect(slider.disabled).toBe(false);
+    expect(updateCalls).toHaveLength(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    vi.useRealTimers();
+
+    await waitFor(() => {
+      expect(updateCalls).toHaveLength(2);
+      expect(updateCalls[1]).toEqual({ cpu_limit_pct: 18 });
+      expect(screen.getByTestId("settings-persistence-summary").textContent).toContain("CPU ≤ 18%");
+    });
+  });
+
+  it("populates backup, restore, and export paths from native file picker buttons and defaults away from C:\\Temp", async () => {
+    const saveMock = vi
+      .fn()
+      .mockResolvedValueOnce("C:\\Users\\Demo\\Documents\\meu_backup.sqlite")
+      .mockResolvedValueOnce("C:\\Users\\Demo\\Documents\\relatorio-mensal.json");
+    const openMock = vi.fn().mockResolvedValueOnce("C:\\Users\\Demo\\Documents\\backup_anterior.bak");
+
+    setFileDialogProvider({
+      save: saveMock,
+      open: openMock,
+      resolveDefaultDocumentsFile: async (filename) => `C:\\Users\\Demo\\Documents\\${filename}`,
+    });
+
+    render(<App />);
+
+    // Tela 10 — Privacidade: caminho padrão em Documentos (nunca C:\Temp) e seletores save/open.
+    fireEvent.click(screen.getByRole("button", { name: /10\s*Privacidade/i }));
+    const backupInput = (await screen.findByTestId("backup-path-input")) as HTMLInputElement;
+    await waitFor(() => {
+      expect(backupInput.value).toBe("C:\\Users\\Demo\\Documents\\second_sight_backup.db");
+    });
+    expect(backupInput.value).not.toContain("C:\\Temp");
+
+    fireEvent.click(screen.getByTestId("backup-pick-file-btn"));
+    await waitFor(() => {
+      expect(backupInput.value).toBe("C:\\Users\\Demo\\Documents\\meu_backup.sqlite");
+    });
+    expect(saveMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filters: [{ name: "Backup SQLite", extensions: ["db", "sqlite", "bak"] }],
+      }),
+    );
+
+    // Modal de restauração usa open dialog filtrado para .db/.sqlite/.bak.
+    fireEvent.click(screen.getByRole("button", { name: "Restaurar backup local" }));
+    const restoreDialog = await screen.findByRole("dialog", {
+      name: "Confirmar restauração de backup local",
+    });
+    fireEvent.click(within(restoreDialog).getByTestId("restore-pick-file-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("restore-selected-path").textContent).toBe(
+        "C:\\Users\\Demo\\Documents\\backup_anterior.bak",
+      );
+    });
+    expect(openMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filters: [{ name: "Backup SQLite", extensions: ["db", "sqlite", "bak"] }],
+      }),
+    );
+    fireEvent.click(within(restoreDialog).getByRole("button", { name: "Cancelar" }));
+
+    // Tela 09 — Relatórios: botão Escolher destino… popula input e sincroniza formato.
+    fireEvent.click(screen.getByRole("button", { name: /09\s*Relatórios/i }));
+    const exportInput = (await screen.findByTestId("export-destination-input")) as HTMLInputElement;
+    await waitFor(() => {
+      expect(exportInput.value).toBe("C:\\Users\\Demo\\Documents\\second-sight-relatorio.md");
+    });
+
+    fireEvent.click(screen.getByTestId("export-pick-destination-btn"));
+    await waitFor(() => {
+      expect(exportInput.value).toBe("C:\\Users\\Demo\\Documents\\relatorio-mensal.json");
+    });
+    expect(saveMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        filters: expect.arrayContaining([
+          { name: "Markdown", extensions: ["md"] },
+          { name: "JSON", extensions: ["json"] },
+          { name: "CSV", extensions: ["csv"] },
+        ]),
+      }),
+    );
+  });
+
+  it("shows non-alarming startup hydrating indicator until initial IPC Promise.all settles", async () => {
+    const base = createMockIpcTransport({ preloadFixture: false });
+    const hydrationGate: { release: (() => void) | null } = { release: null };
+    const gate = new Promise<void>((resolve) => {
+      hydrationGate.release = resolve;
+    });
+
+    const slowStartupTransport: IpcTransport = {
+      async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+        if (command === "session_get_state") {
+          await gate;
+        }
+        return base.invoke<T>(command, args);
+      },
+    };
+    setIpcTransport(slowStartupTransport);
+
+    render(<App />);
+
+    // While initial hydration is pending, show Carregando estado local… instead of flashing OFF.
+    expect(screen.getByTestId("startup-hydrating-banner").textContent).toContain(
+      "Carregando estado local…",
+    );
+    expect(screen.getByTestId("topbar-state-badge").textContent).toContain("Carregando…");
+    expect(screen.getByTestId("sidebar-state-badge").textContent).toContain(
+      "Carregando estado local…",
+    );
+
+    hydrationGate.release?.();
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("startup-hydrating-banner")).toBeNull();
+      expect(screen.getByTestId("topbar-state-badge").textContent).toContain("OFF");
+      expect(screen.getByTestId("sidebar-state-badge").textContent).toContain("Desligado (OFF)");
+    });
   });
 });
