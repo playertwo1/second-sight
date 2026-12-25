@@ -2322,6 +2322,8 @@ version = "0.1.0"
 name = "second-sight-core"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "uuid",
 ]
 

@@ -1,7 +1,40 @@
 //! Núcleo de domínio do Second Sight.
 //!
-//! S01 entrega apenas o esqueleto do crate e o identificador de execução usado
-//! pelo spike de baseline. `ConsentManager` e `PolicyEngine` chegam em S02.
+//! `S02` implementa os tipos de domínio congelados, erros discriminados,
+//! SHA-256 puro, `PolicyEngine` fail-closed com `HardDenyList`,
+//! `ConsentManager` determinístico e os traits internos (`SPEC.md` §10).
+
+pub mod consent;
+pub mod domain;
+pub mod error;
+pub mod policy;
+pub mod sha256;
+pub mod traits;
+
+pub use consent::{
+    ConsentManager, FakeClock, MonotonicClock, SystemMonotonicClock, DEFAULT_PREVIEW_TTL_MS,
+};
+pub use domain::{
+    ActivityInterval, ActivityState, AllowedDurationMinutes, AppProfile, AutomationPlan,
+    ConsentMode, ConsentPreview, ConsentRecord, DeleteReport, DeleteScope, DoctorCheck,
+    DoctorReport, ExportFormat, ExportPreview, ExportReceipt, FeedbackVerdict,
+    MinimumActivityEvent, ObservationQuality, OpaqueAppId, Opportunity, OpportunityConfidence,
+    OpportunityEvidence, OpportunityStatus, OsFlags, OsLifecycleEvent, OsState, RetentionPolicy,
+    SessionAggregate, SessionSnapshot, SessionState, ShortcutItem, StopReason, TransitionPair,
+    TrialRecord, TrialSummary, UserTask, DEFAULT_DEBOUNCE_MS, DEFAULT_IDLE_THRESHOLD_MS,
+    POLICY_VERSION, SCHEMA_VERSION,
+};
+pub use error::{DomainError, ErrorCode};
+pub use policy::{
+    evaluate_policy, normalize_app_key, DefaultPolicyEngine, HardDenyCategory, HardDenyList,
+    PolicyConfig, PolicyDecision,
+};
+pub use sha256::{sha256, sha256_hex};
+pub use traits::{
+    ActivitySource, ConsentService, ExportService, HealthService, Intervalizer, PatternEngine,
+    PlanService, PolicyEngine, PrivacyService, ReportService, ShortcutCatalog, SuggestionService,
+    TrialService,
+};
 
 use uuid::Uuid;
 
