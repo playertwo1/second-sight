@@ -18,7 +18,7 @@
 | `rusqlite` | `0.44.0` | `MIT` | `github.com/rusqlite/rusqlite` | **ADOTAR** |
 | `libsqlite3-sys` *(transitiva de `rusqlite`)* | `0.41.0` | `MIT` | `github.com/rusqlite/rusqlite` | **ADOTAR** |
 
-*Versões efetivamente travadas no `Cargo.lock` em `S01`: `tauri 2.13.1`, `windows 0.62.2` (escolhida por estabilidade de API Win32 frente à `0.101.0` disponível; `second-sight-platform` habilita apenas features mínimas de `GetLastInputInfo`, `QueryFullProcessImageNameW`, `WTSRegisterSessionNotification` e `HWND_MESSAGE`). `rusqlite` + amalgamation SQLite entrarão no `Cargo.lock` em `S04` e `tauri-plugin-single-instance` em `S03`.*
+*Versões efetivamente travadas no `Cargo.lock` em `S01`: `tauri 2.13.1`, `windows 0.62.2` (escolhida por estabilidade de API Win32 frente à `0.101.0` disponível; `second-sight-platform` habilita apenas features mínimas de `GetLastInputInfo`, `QueryFullProcessImageNameW`, `WTSRegisterSessionNotification`, `RegisterSuspendResumeNotification`, `Win32_Graphics_Gdi` e `HWND_MESSAGE`). `rusqlite` + amalgamation SQLite entrarão no `Cargo.lock` em `S04` e `tauri-plugin-single-instance` em `S03`.*
 
 ### Auditoria por crate
 - **`tauri` v2 (`2.13.1`) e `tauri-plugin-single-instance` (`2.5.5`):**
@@ -72,7 +72,10 @@
 - Projeto Second Sight: **`MIT`** ([`LICENSE`](../../LICENSE)).
 - **Dependências diretas auditadas em `S00` e travadas em `S01`:** apenas **`MIT`**, **`Apache-2.0`** e dual **`Apache-2.0 OR MIT`**.
 - **Pins reais do `package-lock.json` em `S01`:** `react`/`react-dom 19.3.1`, `tailwindcss 3.4.19` (selecionada pela compatibilidade imediata com `tailwind.config.js`), `typescript 5.9.3`, `vite 8.4.6`, `vitest 5.1.2`, `@tauri-apps/api 2.13.0`, `@tauri-apps/cli 2.13.1`.
-- **Dependências transitivas `MPL-2.0` conferidas no `Cargo.lock` de `S01`:** `cssparser 0.38.0`, `selectors 0.41.0`, `dtoa-short 0.3.5` e `option-ext 0.2.0` (no grafo do Tauri `2.13.1`). Como usamos Tailwind `3.4.19`, `lightningcss` **não** está presente no grafo npm atual. Todos os pacotes `MPL-2.0` são copyleft fraco por arquivo, sem modificação de fonte, compatíveis com `MIT`, e entrarão formalmente na SBOM (`docs/security/sbom-mvp.json`, `S10.6`).
+- **Dependências transitivas `MPL-2.0` conferidas nos lockfiles de `S01`:**
+  - `Cargo.lock` (grafo do Tauri `2.13.1`): `cssparser 0.38.0`, `cssparser-macros 0.7.1`, `selectors 0.41.0`, `dtoa-short 0.3.5` e `option-ext 0.2.0`.
+  - `package-lock.json` (grafo de desenvolvimento do `vite 8.4.6`): `lightningcss 1.33.0` (`MPL-2.0`, e seus binários por plataforma).
+  - Todos os pacotes `MPL-2.0` são copyleft fraco por arquivo, sem modificação de fonte, compatíveis com `MIT`, e entrarão formalmente na SBOM (`docs/security/sbom-mvp.json`, `S10.6`).
 - **Nenhuma** dependência GPL/AGPL ou licença restritiva incompatível foi aprovada.
 
 ---

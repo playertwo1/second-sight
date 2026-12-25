@@ -35,7 +35,7 @@ Comando: `baseline_spike.exe --duration-secs 600 --interval-ms 500 --cut-cycles 
 | Eventos emitidos após `pause`/`lock`/`stop` | **0** |
 | Anomalias de transição de estado | **0** |
 
-**Interpretação honesta:** a latência medida é a da transição interna do `SpikeMonitor`, que é síncrona e não consulta o sensor fora de `Running`. Ela **não** mede o tempo entre o usuário bloquear a sessão no SO e a entrega da mensagem ao processo. O listener Win32 real (`session_events.rs`: `HWND_MESSAGE` + `WTSRegisterSessionNotification` + `WM_WTSSESSION_CHANGE`/`WM_POWERBROADCAST`) foi adicionado e validado em registro real sem admin na integração de `S01`, mas a medição ponta a ponta do corte real pelo SO e a integração com System Tray ficam para `S03` (ver §4).
+**Interpretação honesta:** a latência medida é a da transição interna do `SpikeMonitor`, que é síncrona e não consulta o sensor fora de `Running`. Ela **não** mede o tempo entre o usuário bloquear/suspender a sessão no SO e a entrega da mensagem ao processo. O listener Win32 real (`session_events.rs`: `HWND_MESSAGE` + `WTSRegisterSessionNotification` + `RegisterSuspendResumeNotification` com `DEVICE_NOTIFY_WINDOW_HANDLE`) foi implementado e testado em registro e despacho direto ao `HWND` sem admin na integração de `S01`, mas a entrega física pelo SO (suspensão/lock reais) e a integração com System Tray ficam para `S03` (ver §4).
 
 ### 2.2 Shell Tauri (`second-sight.exe`, release, `--no-bundle`)
 
@@ -73,20 +73,21 @@ Como o alvo de RAM (≤ 250 MiB) não foi atingido com a janela aberta, fica reg
 
 | Item | Status | Motivo |
 |---|---|---|
-| Registro Win32 `HWND_MESSAGE` + `WTSRegisterSessionNotification` | **PASS** (integração `S01`) | Implementado em `session_events.rs` (`decode_win32_message`, `apply_os_event_to_monitor`, `SessionEventListener`) e testado em Windows 11 sem admin (`windows_session_listener_registers_and_stops_cleanly`). |
-| Corte ponta a ponta por lock/sleep real do SO | **NOT_RUN** | Depende da integração completa do lifecycle + `PolicyEngine` + System Tray em `S03`. |
-| Medição com janela minimizada **na bandeja** | **NOT_RUN** | Tray é S03. A medição de §2.2 é com janela minimizada na barra de tarefas. |
-| `tauri build` com instalador NSIS | **NOT_RUN** | Compilação `tauri build --no-bundle` em release passou; o instalador depende de download das ferramentas NSIS e fica para S09. |
-| Latência ponta a ponta de corte (SO → sensor parado) | **NOT_RUN** | Depende da assinatura de eventos acima. |
-| Benchmark de 30 min e 2 perfis de energia | **NOT_RUN** | Escopo de CP10 (AC24/AC25). |
+| Registro Win32 WTS + `RegisterSuspendResumeNotification` e despacho no `HWND` | **PASS** (integração `S01`) | Implementado em `session_events.rs` (`WTSRegisterSessionNotification` + `RegisterSuspendResumeNotification(DEVICE_NOTIFY_WINDOW_HANDLE)`), testado sem admin em `windows_session_listener_registers_and_stops_cleanly` e `windows_session_listener_dispatches_wts_and_power_messages`. |
+| Corte ponta a ponta por lock/sleep **físicos** do SO | **NOT_RUN** | Depende de teste com bloqueio/suspensão reais do SO e integração completa do lifecycle + `PolicyEngine` + System Tray em `S03`. |
+| Medição com janela minimizada **na bandeja** | **NOT_RUN** | Tray é `S03`. A medição de §2.2 é com janela minimizada na barra de tarefas. |
+| `tauri build` com instalador NSIS | **NOT_RUN** | Compilação `tauri build --no-bundle` em release passou; o instalador depende de download das ferramentas NSIS e fica para `S09`. |
+| Latência ponta a ponta de corte (SO → sensor parado) | **NOT_RUN** | Depende da integração completa com lifecycle e tray em `S03`. |
+| Benchmark de 30 min e 2 perfis de energia | **NOT_RUN** | Escopo de `CP10` (`AC24`/`AC25`). |
 
 ## 5. Comandos executados (resultado)
 
-Todos a partir da raiz do worktree, com `CARGO_TARGET_DIR=G:\t3\scratch\second-sight-target`:
+Todos a partir da raiz do repositório, com `CARGO_TARGET_DIR=G:\t3\scratch\second-sight-target`:
 
 - `cargo fmt --all -- --check` → **PASS**
-- `cargo clippy --workspace --all-targets -- -D warnings` → **PASS**
-- `cargo test --workspace` → **PASS** (platform: 13; synthetic-fixture: 14; core: 1)
+- `cargo check --locked -p second-sight-platform --all-targets` → **PASS**
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` → **PASS**
+- `cargo test --workspace --locked` → **PASS** (platform: 18; synthetic-fixture: 14; core: 1)
 - `npm ci`, `npm run lint`, `npm run typecheck`, `npm run test` (4 testes), `npm run build` → **PASS**
 - `npm run tauri -- build --no-bundle` → **PASS** (release)
 - `cargo run -p synthetic-fixture --bin synthetic-dataset -- --seed 42 --segments 120` → **PASS**; sem canários nem nomes de apps bloqueados na saída.

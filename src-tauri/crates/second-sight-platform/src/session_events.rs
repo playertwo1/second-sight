@@ -1,27 +1,35 @@
 //! Listener Win32 de eventos de sessão e energia (`WM_WTSSESSION_CHANGE` e `WM_POWERBROADCAST`).
 //!
-//! Cria uma janela oculta `HWND_MESSAGE` em thread dedicada e registra
-//! `WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)` sem elevar
-//! privilégios. Qualquer falha de criação/registro retorna `PlatformError` (fail-closed).
+//! Cria uma janela oculta `HWND_MESSAGE` em thread dedicada e registra:
+//! - `WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)` para eventos de sessão;
+//! - `RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE)` para
+//!   suspensão/retomada (janelas `HWND_MESSAGE` não recebem broadcast `WM_POWERBROADCAST` sem esse
+//!   registro explícito).
 //!
-//! Não lê títulos de janelas, URLs, teclas, clipboard nem conteúdo de tela.
+//! Qualquer falha de criação/registro desfaz registros anteriores e retorna `PlatformError`
+//! (fail-closed). Não lê títulos de janelas, URLs, teclas, clipboard nem conteúdo de tela.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
 use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
 
 use windows::core::w;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification, HPOWERNOTIFY,
+};
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
-    TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_DESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW, WTS_CONSOLE_DISCONNECT,
-    WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF, WTS_SESSION_UNLOCK,
+    TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, GWLP_USERDATA, HWND_MESSAGE, MSG,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
+    WNDCLASSW, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF,
+    WTS_SESSION_UNLOCK,
 };
 
 use crate::monitor::SpikeMonitor;
@@ -88,6 +96,15 @@ pub fn apply_os_event_to_monitor(monitor: &mut SpikeMonitor, event: OsSessionEve
 
 type EventCallback = Box<dyn Fn(OsSessionEvent) + Send + 'static>;
 
+/// Estado alocado na stack da própria thread `run_message_loop`.
+///
+/// A thread vive durante todo o ciclo do `HWND` e limpa `GWLP_USERDATA` em `WM_DESTROY`,
+/// evitando `Box::from_raw` e qualquer acesso a `hwnd` após o término do loop de mensagens.
+struct WindowState {
+    callback: EventCallback,
+    power_notify: HPOWERNOTIFY,
+}
+
 /// Listener ativo sobre janela oculta `HWND_MESSAGE` em thread dedicada.
 pub struct SessionEventListener {
     hwnd_raw: isize,
@@ -95,7 +112,7 @@ pub struct SessionEventListener {
 }
 
 impl SessionEventListener {
-    /// Inicia a janela oculta de mensagens e registra `WTSRegisterSessionNotification`.
+    /// Inicia a janela oculta de mensagens e registra notificações WTS e de energia.
     ///
     /// Retorna erro se qualquer etapa Win32 falhar (caller deve falhar fechado para `SAFE_OFF`).
     pub fn start<F>(callback: F) -> Result<Self, PlatformError>
@@ -126,17 +143,32 @@ impl SessionEventListener {
         }
     }
 
-    /// Encerra o listener, remove o registro WTS e aguarda a thread terminar.
+    /// Expõe o `HWND` apenas para testes de despacho de mensagens Win32.
+    #[cfg(test)]
+    pub(crate) fn hwnd(&self) -> HWND {
+        HWND(self.hwnd_raw as *mut core::ffi::c_void)
+    }
+
+    /// Encerra o listener, remove os registros WTS/energia e aguarda a thread terminar.
     pub fn stop(mut self) {
         self.shutdown();
     }
 
     fn shutdown(&mut self) {
         if let Some(handle) = self.thread.take() {
+            if handle.thread().id() == thread::current().id() {
+                // Evita autodeadlock caso chamado a partir do próprio callback.
+                return;
+            }
             let hwnd = HWND(self.hwnd_raw as *mut core::ffi::c_void);
             if !hwnd.0.is_null() {
-                // SAFETY: `hwnd` pertence à thread criada em `start`; `WM_CLOSE` acorda o loop e destrói a janela na própria thread.
-                let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                // SAFETY: `hwnd` pertence à thread criada em `start`; `WM_CLOSE` acorda o loop e
+                // cancela os registros/destrói a janela na própria thread.
+                let posted = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                if posted.is_err() && !handle.is_finished() {
+                    // Se o HWND já não aceita mensagens e a thread ainda não encerrou, não trava indefinidamente.
+                    return;
+                }
             }
             let _ = handle.join();
         }
@@ -203,22 +235,41 @@ fn run_message_loop(callback: EventCallback, ready_tx: mpsc::Sender<Result<isize
         return;
     };
 
-    let cb_ptr = Box::into_raw(Box::new(callback));
-    // SAFETY: `hwnd` acabou de ser criado nesta thread; armazenamos o ponteiro do Box até `WM_DESTROY`/encerramento.
-    unsafe {
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cb_ptr as isize);
-    }
-
     // SAFETY: `hwnd` é válido e pertence à sessão interativa atual.
     if unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) }.is_err() {
-        // SAFETY: limpa user data e destrói janela e callback em caso de falha de registro.
+        // SAFETY: janela recém-criada nesta thread.
         unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(hwnd);
-            drop(Box::from_raw(cb_ptr));
         }
         let _ = ready_tx.send(Err(PlatformError::Api("WTSRegisterSessionNotification")));
         return;
+    }
+
+    // SAFETY: `HWND_MESSAGE` não recebe broadcasts `WM_POWERBROADCAST` sem registro explícito.
+    let power_notify = match unsafe {
+        RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE)
+    } {
+        Ok(handle) => handle,
+        Err(_) => {
+            // SAFETY: desfaz registro WTS e destrói a janela antes de retornar erro fail-closed.
+            unsafe {
+                let _ = WTSUnRegisterSessionNotification(hwnd);
+                let _ = DestroyWindow(hwnd);
+            }
+            let _ = ready_tx.send(Err(PlatformError::Api("RegisterSuspendResumeNotification")));
+            return;
+        }
+    };
+
+    let mut state = WindowState {
+        callback,
+        power_notify,
+    };
+    let state_ptr: *mut WindowState = &mut state;
+    // SAFETY: `state` vive na stack desta função até o fim de `GetMessageW`; `GWLP_USERDATA` é zerado
+    // em `WM_DESTROY` e jamais acessado após o retorno do loop.
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
     }
 
     let _ = ready_tx.send(Ok(hwnd.0 as isize));
@@ -237,13 +288,12 @@ fn run_message_loop(callback: EventCallback, ready_tx: mpsc::Sender<Result<isize
         }
     }
 
-    // SAFETY: garante liberação do callback caso a thread saia sem `WM_DESTROY`.
-    unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut EventCallback;
-        if !ptr.is_null() {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            drop(Box::from_raw(ptr));
-        }
+    // Caso o loop tenha terminado sem passar por `WM_CLOSE`, garante liberação local dos handles
+    // somente se o registro de energia não tiver sido limpo em `WM_CLOSE`.
+    if !state.power_notify.is_invalid() {
+        // SAFETY: handle ainda ativo pertencente a esta thread.
+        let _ = unsafe { UnregisterSuspendResumeNotification(state.power_notify) };
+        state.power_notify = HPOWERNOTIFY::default();
     }
 }
 
@@ -254,31 +304,35 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if let Some(event) = decode_win32_message(msg, wparam.0) {
-        // SAFETY: `GWLP_USERDATA` foi definido na própria thread em `run_message_loop` e permanece válido até `WM_DESTROY`.
-        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const EventCallback;
+        // SAFETY: `GWLP_USERDATA` aponta para `WindowState` vivo na stack de `run_message_loop` até `WM_DESTROY`.
+        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
         if !ptr.is_null() {
-            let cb = unsafe { &*ptr };
-            cb(event);
+            let state = unsafe { &*ptr };
+            let _ = catch_unwind(AssertUnwindSafe(|| (state.callback)(event)));
         }
     }
 
     match msg {
         WM_CLOSE => {
-            // SAFETY: desfaz o registro WTS antes de destruir a janela na própria thread.
+            // SAFETY: desfaz registros de energia e WTS na própria thread antes de destruir a janela.
             unsafe {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowState;
+                if !ptr.is_null() {
+                    let state = &mut *ptr;
+                    if !state.power_notify.is_invalid() {
+                        let _ = UnregisterSuspendResumeNotification(state.power_notify);
+                        state.power_notify = HPOWERNOTIFY::default();
+                    }
+                }
                 let _ = WTSUnRegisterSessionNotification(hwnd);
                 let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
         }
         WM_DESTROY => {
-            // SAFETY: recupera e libera o callback uma única vez antes de sair do loop.
+            // SAFETY: zera `GWLP_USERDATA` antes de sair do loop; `WindowState` é descartado pela stack.
             unsafe {
-                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut EventCallback;
-                if !ptr.is_null() {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                    drop(Box::from_raw(ptr));
-                }
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 PostQuitMessage(0);
             }
             LRESULT(0)
@@ -296,6 +350,8 @@ mod tests {
     use crate::monitor::SpikeState;
     use std::fs;
     use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     #[test]
     fn decodes_session_and_power_messages() {
@@ -365,8 +421,57 @@ mod tests {
     #[test]
     fn windows_session_listener_registers_and_stops_cleanly() {
         let listener = SessionEventListener::start(|_ev| {})
-            .expect("WTS listener must register without admin");
+            .expect("WTS and suspend/resume listener must register without admin");
         listener.stop();
+    }
+
+    #[test]
+    fn windows_session_listener_dispatches_wts_and_power_messages() {
+        let received = Arc::new(Mutex::new(Vec::<OsSessionEvent>::new()));
+        let received_cb = Arc::clone(&received);
+        let listener = SessionEventListener::start(move |ev| {
+            received_cb.lock().expect("lock received").push(ev);
+        })
+        .expect("listener must start");
+
+        let hwnd = listener.hwnd();
+        // SAFETY: `hwnd` pertence ao listener ativo; testa despacho direto via fila Win32
+        // (não substitui teste físico de suspensão do SO).
+        unsafe {
+            PostMessageW(
+                Some(hwnd),
+                WM_WTSSESSION_CHANGE,
+                WPARAM(WTS_SESSION_LOCK as usize),
+                LPARAM(0),
+            )
+            .expect("post WTS_SESSION_LOCK");
+            PostMessageW(
+                Some(hwnd),
+                WM_POWERBROADCAST,
+                WPARAM(PBT_APMSUSPEND_CODE),
+                LPARAM(0),
+            )
+            .expect("post PBT_APMSUSPEND");
+        }
+
+        // Aguarda até 1 s pelo processamento assíncrono na thread de mensagens.
+        let mut ok = false;
+        for _ in 0..100 {
+            let count = received.lock().expect("lock received").len();
+            if count >= 2 {
+                ok = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        listener.stop();
+
+        let events = received.lock().expect("lock received").clone();
+        assert!(ok, "esperava 2 eventos despachados, obteve: {events:?}");
+        assert_eq!(
+            events,
+            vec![OsSessionEvent::SessionLock, OsSessionEvent::SystemSuspend]
+        );
     }
 
     #[test]
@@ -374,16 +479,21 @@ mod tests {
         let forbidden = [
             "GetWindowText",
             "SetWindowsHookEx",
+            "SetWinEventHook",
+            "RegisterRawInputDevices",
             "GetAsyncKeyState",
             "GetKeyboardState",
+            "OpenClipboard",
             "GetClipboardData",
             "SendInput",
+            "keybd_event",
+            "mouse_event",
         ];
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut checked_files = 0usize;
         scan_dir_for_forbidden(&src_dir, &forbidden, &mut checked_files);
         assert!(
-            checked_files >= 4,
+            checked_files >= 5,
             "expected platform source files to be scanned"
         );
     }
@@ -396,7 +506,7 @@ mod tests {
             } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
                 *checked += 1;
                 let content = fs::read_to_string(&path).expect("read rs file");
-                // Ignora este próprio arquivo de teste ao procurar os literais na lista `forbidden`.
+                // Ignora o bloco de testes deste arquivo ao listar os nomes em `forbidden`.
                 if path.file_name().and_then(|n| n.to_str()) == Some("session_events.rs") {
                     let code_part = content.split("#[cfg(test)]").next().unwrap_or("");
                     for api in forbidden {

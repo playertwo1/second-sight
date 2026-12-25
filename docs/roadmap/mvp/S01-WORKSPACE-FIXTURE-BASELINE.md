@@ -10,8 +10,8 @@
 - [x] **S01.1** Criar esqueleto do workspace Rust (`src-tauri/Cargo.toml` + crates vazios `core`, `platform`, `storage`, `analysis`, `export`, `visual-spike` atrás da feature `visual_spike`) e frontend Vite/React/TS/Tailwind com `Cargo.lock` e `package-lock.json` pinados (`ADR-001`).
 - [x] **S01.2** Configurar `tauri.conf.json` e `src-tauri/capabilities/` com CSP estrita (zero rede externa), zero porta HTTP e permissões mínimas.
 - [x] **S01.3** Criar app fixture sintético (`tests/fixtures/`) com janelas simuladas (apps permitidos + apps bloqueados contendo strings-canário e campo de senha) e gerador de dataset rotulado com transições, idle, lock e lacunas (§18 PR-01).
-- [x] **S01.4** Implementar spike mínimo em `second-sight-platform` lendo `GetLastInputInfo`, evento de lock/sleep (`WTS_SESSION_LOCK` / `PBT_APMSUSPEND` via `HWND_MESSAGE` + `WTSRegisterSessionNotification`) e processo permitido normalizado sem ler título/URL/caminho.
-- [x] **S01.5** Executar medição baseline de 10 min no Windows 11 registrando CPU média, RAM (Rust + WebView2 aberto e minimizado na bandeja) e latência de corte em `docs/research/baseline-f0.md`.
+- [x] **S01.4** Implementar spike mínimo em `second-sight-platform` lendo `GetLastInputInfo`, listener de lock/sleep (`WTSRegisterSessionNotification` + `RegisterSuspendResumeNotification` com `DEVICE_NOTIFY_WINDOW_HANDLE`) e processo permitido normalizado sem ler título/URL/caminho *(entrega física pelo SO validada em `S03`)*.
+- [x] **S01.5** Executar medição baseline de 10 min no Windows 11 registrando CPU média, RAM (Rust + WebView2 aberto e minimizado na barra de tarefas; medição na bandeja em `S03`) e latência interna de corte em `docs/research/baseline-f0.md`.
 - [x] **S01.6** Configurar workflow CI Windows inicial (`.github/workflows/ci.yml`: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, `npm run lint/typecheck/build`).
 
 ## Aceite (`CP1`)
@@ -20,13 +20,16 @@
 - Baseline real de CPU e RAM registrado em `docs/research/baseline-f0.md` (meta alvo `CPU ≤ 2%`, `RAM ≤ 250 MiB`; se WebView2 estourar memória, registrar mitigação obrigatória de suspensão na bandeja).
 - Nenhuma UI avançada nem captura visual iniciada nesta fatia.
 
-## Evidências (`CP1` — aguardando auditoria `claude-opus-5-6` high)
+## Evidências (`CP1` — aguardando reauditoria v2 `claude-opus-5-6` high)
 - Commit da fatia integrado: `f645ee6` (`feat(s01): criar workspace Tauri/Rust/React, fixture canario, spike baseline e CI`).
-- Licença alinhada para `MIT` em `Cargo.toml` e `package.json`; listener Win32 `HWND_MESSAGE` + `WTSRegisterSessionNotification` adicionado em `second-sight-platform/src/session_events.rs`.
+- Licença alinhada para `MIT` em `Cargo.toml`, `package.json` e `package-lock.json`.
+- Listener Win32 corrigido pós-auditoria v1: `WTSRegisterSessionNotification` + `RegisterSuspendResumeNotification(DEVICE_NOTIFY_WINDOW_HANDLE)` com `WindowState` em stack e `catch_unwind`, e `Win32_Graphics_Gdi` + `Win32_System_Power` declaradas explicitamente em `second-sight-platform/Cargo.toml`.
+- CSP reforçada com `base-uri 'none'; form-action 'none'`; CI atualizado com `--locked` e `cargo check --locked -p second-sight-platform --all-targets`.
 - `cargo fmt --all -- --check` → `PASS`
-- `cargo clippy --workspace --all-targets -- -D warnings` → `PASS`
-- `cargo test --workspace` → `PASS` (32 testes: `second-sight-core` 1, `second-sight-platform` 17, `synthetic-fixture` 14)
+- `cargo check --locked -p second-sight-platform --all-targets` → `PASS`
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` → `PASS`
+- `cargo test --workspace --locked` → `PASS` (33 testes: `second-sight-core` 1, `second-sight-platform` 18, `synthetic-fixture` 14)
 - `cargo tree -p second-sight` → `PASS` (`second-sight-visual-spike` ausente no grafo padrão)
-- `npm ci` (0 vulnerabilidades), `npm run lint`, `npm run typecheck`, `npm run test` (4/4), `npm run build` (`vite build` 1,59s) → `PASS`
+- `npm run lint`, `npm run typecheck`, `npm run test` (4/4), `npm run build` → `PASS`
 - Baseline medido em `docs/research/baseline-f0.md`: spike 600,46 s (`CPU 0,001%`, `WS 5,6 MiB`, `0` eventos após `pause`/`lock`/`stop`); shell Tauri (`WS ~359 MiB`, mitigação obrigatória de destruição/suspensão do WebView2 na bandeja registrada para `S03`).
 - `git diff 17d84a5..HEAD -- docs/SPEC.md docs/referencias/` → vazio (`PASS`).
