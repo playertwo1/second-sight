@@ -18,7 +18,7 @@
 | `rusqlite` | `0.44.0` | `MIT` | `github.com/rusqlite/rusqlite` | **ADOTAR** |
 | `libsqlite3-sys` *(transitiva de `rusqlite`)* | `0.41.0` | `MIT` | `github.com/rusqlite/rusqlite` | **ADOTAR** |
 
-*Versões efetivamente travadas no `Cargo.lock` em `S01`: `tauri 2.13.1`, `windows 0.62.2` (escolhida por estabilidade de API Win32 frente à `0.101.0` disponível; `second-sight-platform` habilita apenas features mínimas de `GetLastInputInfo`, `QueryFullProcessImageNameW`, `WTSRegisterSessionNotification`, `RegisterSuspendResumeNotification`, `Win32_Graphics_Gdi` e `HWND_MESSAGE`). `rusqlite` + amalgamation SQLite entrarão no `Cargo.lock` em `S04` e `tauri-plugin-single-instance` em `S03`.*
+*Versões efetivamente travadas no `Cargo.lock` (`S01` + Onda 1B): `tauri 2.13.1` (`tray-icon 0.27.0`), `tauri-plugin-single-instance 2.5.5`, `rusqlite 0.44.0` (`bundled`, `backup`), `libsqlite3-sys 0.41.0` e `windows 0.62.2` (MSRV do workspace atualizado para `1.90`, exigido por `tauri-plugin-single-instance 2.5.5` e `rusqlite 0.44.0`).*
 
 ### Auditoria por crate
 - **`tauri` v2 (`2.13.1`) e `tauri-plugin-single-instance` (`2.5.5`):**

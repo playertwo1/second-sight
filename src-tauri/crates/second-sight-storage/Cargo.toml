@@ -8,3 +8,18 @@ rust-version.workspace = true
 description = "Second Sight — armazenamento SQLite WAL (esqueleto em S01; implementação em S04)"
 
 [dependencies]
+second-sight-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+# Features Win32 mínimas para ACL restrita ao usuário corrente (sem Command::new).
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+synthetic-fixture.workspace = true

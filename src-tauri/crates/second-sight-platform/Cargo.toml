@@ -9,7 +9,9 @@ description = "Second Sight — adaptadores Windows 11 mínimos (S01 spike: idle
 
 [dependencies]
 second-sight-core.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 # Features estritas: sem hooks de teclado/mouse, sem leitura de título de janela.
 windows = { workspace = true, features = [
     "Win32_Foundation",

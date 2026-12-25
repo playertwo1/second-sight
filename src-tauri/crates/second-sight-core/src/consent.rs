@@ -800,7 +800,7 @@ impl<C: MonotonicClock> ConsentManager<C> {
                 let expired = inner
                     .pending_preview
                     .as_ref()
-                    .map_or(true, |preview| now >= preview.expires_at_ms);
+                    .is_none_or(|preview| now >= preview.expires_at_ms);
                 if expired {
                     Some(inner.transition_to_off(now, StopReason::Expired))
                 } else {

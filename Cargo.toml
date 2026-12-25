@@ -16,17 +16,23 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
-rust-version = "1.80"
+rust-version = "1.90"
 
 [workspace.dependencies]
 tauri = "2"
 tauri-build = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 windows = { version = "0.62", default-features = false }
 
 second-sight-core = { path = "src-tauri/crates/second-sight-core" }
+second-sight-platform = { path = "src-tauri/crates/second-sight-platform" }
+second-sight-storage = { path = "src-tauri/crates/second-sight-storage" }
+second-sight-analysis = { path = "src-tauri/crates/second-sight-analysis" }
+second-sight-export = { path = "src-tauri/crates/second-sight-export" }
 second-sight-visual-spike = { path = "src-tauri/crates/second-sight-visual-spike" }
 synthetic-fixture = { path = "tests/fixtures/synthetic-fixture" }
 
