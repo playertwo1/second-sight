@@ -41,7 +41,16 @@ export type ErrorCode =
   | "INVALID_INPUT"
   | "CANCELED";
 
-export type ScreenId = "onboarding" | "dashboard" | "session" | "activity";
+export type ScreenId =
+  | "onboarding"
+  | "dashboard"
+  | "session"
+  | "activity"
+  | "opportunities"
+  | "review"
+  | "shortcuts"
+  | "automations"
+  | "reports";
 
 export interface SessionSnapshot {
   schema_version: number;
@@ -153,4 +162,134 @@ export interface SessionStopArgs {
 
 export interface IpcTransport {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+}
+
+export type OpportunityConfidence = "low" | "medium" | "confirmed";
+
+export type OpportunityStatus =
+  | "candidate"
+  | "needs_confirmation"
+  | "actionable"
+  | "dismissed"
+  | "trial"
+  | "measured"
+  | "archived";
+
+export type FeedbackVerdict = "useful" | "not_applicable" | "edit_hypothesis" | "dismiss";
+
+export interface OpportunityDto {
+  id: string;
+  session_id: string;
+  rule_key: string;
+  rule_version: number;
+  kind: string;
+  hypothesis: string;
+  confidence: OpportunityConfidence;
+  status: OpportunityStatus;
+  observation_kind: string;
+  evidence_id: string;
+  interval_count: number;
+  count: number;
+  window_ms: number;
+  coverage_bps: number;
+  coverage_pct: number;
+  bounded_range: string;
+  limitation: string;
+  next_action: string;
+  created_at: string;
+  review_note: string | null;
+  review_verdict: FeedbackVerdict | null;
+}
+
+export interface TrialRecordDto {
+  id: string;
+  task_id: string;
+  opportunity_id: string | null;
+  baseline_ms: number;
+  alternative_ms: number;
+  comparable: boolean;
+  result: string;
+  created_at: string;
+}
+
+export interface TrialSummaryDto {
+  task_id: string;
+  sample_count: number;
+  median_diff_ms: number | null;
+  total_measured_gain_ms: number;
+  potential_gain_ms: number | null;
+  comparable_only: boolean;
+}
+
+export interface TrialRecordResponseDto {
+  record: TrialRecordDto;
+  summary: TrialSummaryDto;
+}
+
+export interface ShortcutItemDto {
+  id: string;
+  app_id: string;
+  version_range: string;
+  layout: string;
+  action: string;
+  chord: string;
+  docs_url: string;
+  verified_at: string;
+}
+
+export interface CatalogEntryDto {
+  item: ShortcutItemDto;
+  platform: string;
+  learned: boolean;
+  practice_count: number;
+}
+
+export interface AutomationPlanDto {
+  id: string;
+  task_id: string;
+  title: string;
+  plan_markdown: string;
+  risk: string;
+  status: string;
+  created_at: string;
+}
+
+export interface WeeklyCoveragePointDto {
+  label: string;
+  active_ms: number;
+  idle_ms: number;
+  unobserved_ms: number;
+  coverage_pct: number;
+}
+
+export interface WeeklyReportKpisDto {
+  sessions_count: number;
+  total_active_ms: number;
+  total_idle_ms: number;
+  total_unobserved_ms: number;
+  average_coverage_pct: number;
+  transitions_count: number;
+  validated_opportunities: number;
+  measured_trials_count: number;
+  total_measured_gain_ms: number;
+  daily_series: WeeklyCoveragePointDto[];
+  data_source: string;
+}
+
+export type ExportFormat = "markdown" | "json" | "csv";
+
+export interface ExportPreviewDto {
+  preview_id: string;
+  format: ExportFormat;
+  payload_minimal: string;
+  payload_hash_sha256: string;
+  record_count: number;
+}
+
+export interface ExportReceiptDto {
+  export_id: string;
+  format: ExportFormat;
+  payload_hash_sha256: string;
+  exported_at: string;
+  status: string;
 }

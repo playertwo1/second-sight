@@ -14,14 +14,14 @@ const ACTIVE_NAV_ITEMS: NavItem[] = [
   { id: "dashboard", code: "02", label: "Visão geral" },
   { id: "session", code: "03", label: "Nova sessão" },
   { id: "activity", code: "04", label: "Atividade" },
+  { id: "opportunities", code: "05", label: "Oportunidades" },
+  { id: "review", code: "06", label: "Revisão" },
+  { id: "shortcuts", code: "07", label: "Atalhos" },
+  { id: "automations", code: "08", label: "Automações" },
+  { id: "reports", code: "09", label: "Relatórios" },
 ];
 
 const UPCOMING_NAV_ITEMS: Array<{ code: string; label: string; milestone: string }> = [
-  { code: "05", label: "Oportunidades", milestone: "S08" },
-  { code: "06", label: "Revisão", milestone: "S08" },
-  { code: "07", label: "Atalhos", milestone: "S08" },
-  { code: "08", label: "Automações", milestone: "S08" },
-  { code: "09", label: "Relatórios", milestone: "S08" },
   { code: "10", label: "Privacidade", milestone: "S09" },
   { code: "11", label: "Ajustes", milestone: "S09" },
 ];

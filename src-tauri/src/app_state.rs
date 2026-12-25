@@ -9,14 +9,20 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use second_sight_analysis::{
+    DeterministicPatternEngine, InMemoryShortcutCatalog, InMemoryTrialService, MarkdownPlanService,
+    ReviewManager,
+};
 use second_sight_core::{
-    ConsentManager, DomainError, MonotonicClock, OsLifecycleEvent, PolicyConfig, SessionSnapshot,
-    SessionState, StopReason, SystemMonotonicClock, KNOWN_SAFE_APP_KEYS,
+    AutomationPlan, ConsentManager, DomainError, MonotonicClock, OsLifecycleEvent, PolicyConfig,
+    SessionSnapshot, SessionState, StopReason, SystemMonotonicClock, KNOWN_SAFE_APP_KEYS,
 };
 use second_sight_platform::{to_lifecycle_event, SessionEventListener};
 use second_sight_storage::Storage;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::ipc::insights::PendingExportMap;
 
 type SessionEventCallback = Arc<dyn Fn(&SessionSnapshot) + Send + Sync>;
 
@@ -166,6 +172,13 @@ pub struct AppState {
     pub consent: Arc<ConsentManager<SharedClock>>,
     pub clock: Arc<SystemMonotonicClock>,
     pub storage: Arc<Storage>,
+    pub pattern_engine: Mutex<DeterministicPatternEngine>,
+    pub review_manager: Arc<ReviewManager>,
+    pub shortcut_catalog: Arc<InMemoryShortcutCatalog>,
+    pub trial_service: Arc<InMemoryTrialService>,
+    pub plan_service: Arc<MarkdownPlanService>,
+    pub plans_store: Mutex<Vec<AutomationPlan>>,
+    pub pending_exports: Mutex<PendingExportMap>,
     listener: Arc<Mutex<ListenerSlot>>,
     listener_healthy: Arc<AtomicBool>,
     on_event_cb: Mutex<Option<SessionEventCallback>>,
@@ -209,6 +222,13 @@ impl AppState {
             consent,
             clock,
             storage,
+            pattern_engine: Mutex::new(DeterministicPatternEngine::new()),
+            review_manager: Arc::new(ReviewManager::new()),
+            shortcut_catalog: Arc::new(InMemoryShortcutCatalog::with_seed()),
+            trial_service: Arc::new(InMemoryTrialService::new()),
+            plan_service: Arc::new(MarkdownPlanService::new()),
+            plans_store: Mutex::new(Vec::new()),
+            pending_exports: Mutex::new(PendingExportMap::new()),
             listener: Arc::new(Mutex::new(ListenerSlot {
                 generation: 0,
                 listener: None,

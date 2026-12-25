@@ -6,7 +6,15 @@ import {
   activityGetDashboardSummary,
   activityListIntervals,
   activityLoadFixtureDemo,
+  exportConfirm,
+  exportPreview,
   isTauriRuntime,
+  opportunitiesList,
+  opportunityReview,
+  plansDiscard,
+  plansDraft,
+  plansList,
+  reportsGetWeeklyKpis,
   sessionConfirm,
   sessionGetState,
   sessionListKnownSafeApps,
@@ -15,21 +23,40 @@ import {
   sessionResetSafeOff,
   sessionResume,
   sessionStop,
+  shortcutsMarkLearned,
+  shortcutsSearch,
   trayGetStatus,
+  trialsRecord,
+  trialsSummary,
 } from "./ipc/client";
 import type {
   AllowedDurationMinutes,
+  AutomationPlanDto,
+  CatalogEntryDto,
   ConsentPreview,
   DashboardSummaryDto,
+  ExportFormat,
+  ExportPreviewDto,
+  ExportReceiptDto,
+  FeedbackVerdict,
   IntervalDto,
+  OpportunityDto,
   ScreenId,
   SessionSnapshot,
   TrayStatusDto,
+  TrialRecordDto,
+  TrialSummaryDto,
+  WeeklyReportKpisDto,
 } from "./ipc/types";
 import { ActivityPage } from "./pages/ActivityPage";
+import { AutomationsPage } from "./pages/AutomationsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { NewSessionPage } from "./pages/NewSessionPage";
 import { OnboardingPage } from "./pages/OnboardingPage";
+import { OpportunitiesPage } from "./pages/OpportunitiesPage";
+import { OpportunityDetailPage } from "./pages/OpportunityDetailPage";
+import { ReportsPage } from "./pages/ReportsPage";
+import { ShortcutsPage } from "./pages/ShortcutsPage";
 
 const INITIAL_SNAPSHOT: SessionSnapshot = {
   schema_version: 1,
@@ -68,6 +95,20 @@ const INITIAL_SUMMARY: DashboardSummaryDto = {
   data_source: "empty",
 };
 
+const INITIAL_KPIS: WeeklyReportKpisDto = {
+  sessions_count: 0,
+  total_active_ms: 0,
+  total_idle_ms: 0,
+  total_unobserved_ms: 0,
+  average_coverage_pct: 0,
+  transitions_count: 0,
+  validated_opportunities: 0,
+  measured_trials_count: 0,
+  total_measured_gain_ms: 0,
+  daily_series: [],
+  data_source: "empty",
+};
+
 export default function App() {
   const [activeScreen, setActiveScreen] = useState<ScreenId>("onboarding");
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -77,6 +118,15 @@ export default function App() {
   const [preview, setPreview] = useState<ConsentPreview | null>(null);
   const [summary, setSummary] = useState<DashboardSummaryDto>(INITIAL_SUMMARY);
   const [intervals, setIntervals] = useState<IntervalDto[]>([]);
+  const [opportunities, setOpportunities] = useState<OpportunityDto[]>([]);
+  const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
+  const [trials, setTrials] = useState<TrialRecordDto[]>([]);
+  const [trialSummary, setTrialSummary] = useState<TrialSummaryDto | null>(null);
+  const [shortcuts, setShortcuts] = useState<CatalogEntryDto[]>([]);
+  const [plans, setPlans] = useState<AutomationPlanDto[]>([]);
+  const [kpis, setKpis] = useState<WeeklyReportKpisDto>(INITIAL_KPIS);
+  const [activeExportPreview, setActiveExportPreview] = useState<ExportPreviewDto | null>(null);
+  const [activeExportReceipt, setActiveExportReceipt] = useState<ExportReceiptDto | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -139,15 +189,27 @@ export default function App() {
       sessionListKnownSafeApps(),
       activityGetDashboardSummary(),
       activityListIntervals(),
+      opportunitiesList(),
+      shortcutsSearch(),
+      plansList(),
     ])
-      .then(([nextSnap, nextTray, nextApps, nextSummary, nextIntervals]) => {
+      .then(([nextSnap, nextTray, nextApps, nextSummary, nextIntervals, nextOpps, nextShortcuts, nextPlans]) => {
         if (!active) return;
         setSnapshot(nextSnap);
         setTrayStatus(nextTray);
         setAvailableApps(nextApps);
         setSummary(nextSummary);
         setIntervals(nextIntervals);
+        setOpportunities(nextOpps);
+        setShortcuts(nextShortcuts);
+        setPlans(nextPlans);
+        setSelectedOpportunityId((prev) => prev ?? nextOpps[0]?.id ?? null);
         clearBackendFailure();
+        return reportsGetWeeklyKpis(nextOpps.map((o) => o.id));
+      })
+      .then((nextKpis) => {
+        if (!active || !nextKpis) return;
+        setKpis(nextKpis);
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -204,6 +266,25 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const refreshInsights = useCallback(async (knownOppIds?: string[]) => {
+    try {
+      const [nextOpps, nextShortcuts, nextPlans] = await Promise.all([
+        opportunitiesList(),
+        shortcutsSearch(),
+        plansList(),
+      ]);
+      setOpportunities(nextOpps);
+      setShortcuts(nextShortcuts);
+      setPlans(nextPlans);
+      setSelectedOpportunityId((prev) => prev ?? nextOpps[0]?.id ?? null);
+      const ids = knownOppIds ?? nextOpps.map((o) => o.id);
+      const nextKpis = await reportsGetWeeklyKpis(ids);
+      setKpis(nextKpis);
+    } catch (err) {
+      reportActionError(err);
+    }
+  }, [reportActionError]);
+
   const handleLoadDemo = useCallback(async () => {
     setBusyAction(true);
     dismissError();
@@ -214,12 +295,174 @@ export default function App() {
       ]);
       setSummary(nextSummary);
       setIntervals(nextIntervals);
+      await refreshInsights();
     } catch (err) {
       reportActionError(err);
     } finally {
       setBusyAction(false);
     }
-  }, [dismissError, reportActionError]);
+  }, [dismissError, refreshInsights, reportActionError]);
+
+  const handleReviewOpportunity = useCallback(
+    async (opportunityId: string, verdict: FeedbackVerdict, safeNote?: string) => {
+      setBusyAction(true);
+      dismissError();
+      try {
+        const updated = await opportunityReview({ opportunityId, verdict, safeNote });
+        setOpportunities((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+        const nextKpis = await reportsGetWeeklyKpis(
+          opportunities.map((o) => o.id),
+        );
+        setKpis(nextKpis);
+      } catch (err) {
+        reportActionError(err);
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [dismissError, opportunities, reportActionError],
+  );
+
+  const handleLoadTrials = useCallback(
+    async (taskId: string, declaredWeeklyFrequency: number | null) => {
+      try {
+        const [recs, sum] = await trialsSummary(taskId, declaredWeeklyFrequency);
+        setTrials(recs);
+        setTrialSummary(sum);
+      } catch (err) {
+        reportActionError(err);
+      }
+    },
+    [reportActionError],
+  );
+
+  const handleRecordTrial = useCallback(
+    async (args: {
+      taskId: string;
+      opportunityId: string;
+      baselineMs: number;
+      alternativeMs: number;
+      comparable: boolean;
+      declaredWeeklyFrequency: number | null;
+    }) => {
+      setBusyAction(true);
+      dismissError();
+      try {
+        const res = await trialsRecord(args);
+        setTrials((prev) => [...prev, res.record]);
+        setTrialSummary(res.summary);
+        const nextKpis = await reportsGetWeeklyKpis(
+          opportunities.map((o) => o.id),
+        );
+        setKpis(nextKpis);
+      } catch (err) {
+        reportActionError(err);
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [dismissError, opportunities, reportActionError],
+  );
+
+  const handleSearchShortcuts = useCallback(
+    (query: string, appFilter: string) => {
+      void shortcutsSearch({ query, appFilter })
+        .then((next) => setShortcuts(next))
+        .catch((err: unknown) => reportActionError(err));
+    },
+    [reportActionError],
+  );
+
+  const handleMarkShortcutLearned = useCallback(
+    async (shortcutId: string, learned: boolean) => {
+      setBusyAction(true);
+      dismissError();
+      try {
+        const updated = await shortcutsMarkLearned({ shortcutId, learned });
+        setShortcuts((prev) =>
+          prev.map((e) => (e.item.id === updated.item.id ? updated : e)),
+        );
+      } catch (err) {
+        reportActionError(err);
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [dismissError, reportActionError],
+  );
+
+  const handleDraftPlan = useCallback(
+    async (args: {
+      taskId: string;
+      voluntaryDescription: string;
+      safeTemplateId: string;
+    }) => {
+      setBusyAction(true);
+      dismissError();
+      try {
+        const created = await plansDraft(args);
+        setPlans((prev) => [created, ...prev]);
+      } catch (err) {
+        reportActionError(err);
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [dismissError, reportActionError],
+  );
+
+  const handleDiscardPlan = useCallback(
+    async (planId: string) => {
+      setBusyAction(true);
+      dismissError();
+      try {
+        await plansDiscard(planId);
+        setPlans((prev) => prev.filter((p) => p.id !== planId));
+      } catch (err) {
+        reportActionError(err);
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [dismissError, reportActionError],
+  );
+
+  const handleGenerateExportPreview = useCallback(
+    async (format: ExportFormat, includePlans: boolean) => {
+      setBusyAction(true);
+      dismissError();
+      setActiveExportReceipt(null);
+      try {
+        const nextPreview = await exportPreview({ format, includePlans });
+        setActiveExportPreview(nextPreview);
+      } catch (err) {
+        reportActionError(err);
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [dismissError, reportActionError],
+  );
+
+  const handleConfirmExport = useCallback(
+    async (previewId: string) => {
+      setBusyAction(true);
+      dismissError();
+      try {
+        const receipt = await exportConfirm({
+          previewId,
+          requestId: generateUuidV4(),
+        });
+        setActiveExportReceipt(receipt);
+        setActiveExportPreview(null);
+      } catch (err) {
+        reportActionError(err);
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [dismissError, reportActionError],
+  );
 
   const handleRequestPreview = useCallback(
     async (appKeys: string[], durationMinutes: AllowedDurationMinutes) => {
@@ -412,6 +655,64 @@ export default function App() {
             intervals={intervals}
             dataSource={summary.data_source}
             busyAction={busyAction}
+            onLoadDemo={() => void handleLoadDemo()}
+          />
+        )}
+        {activeScreen === "opportunities" && (
+          <OpportunitiesPage
+            opportunities={opportunities}
+            selectedOpportunityId={selectedOpportunityId}
+            busyAction={busyAction}
+            onSelectOpportunity={setSelectedOpportunityId}
+            onOpenReview={(id) => {
+              setSelectedOpportunityId(id);
+              setActiveScreen("review");
+            }}
+            onLoadDemo={() => void handleLoadDemo()}
+            onNavigate={setActiveScreen}
+          />
+        )}
+        {activeScreen === "review" && (
+          <OpportunityDetailPage
+            opportunity={
+              opportunities.find((o) => o.id === selectedOpportunityId) ??
+              opportunities[0] ??
+              null
+            }
+            trials={trials}
+            trialSummary={trialSummary}
+            busyAction={busyAction}
+            onReview={handleReviewOpportunity}
+            onRecordTrial={handleRecordTrial}
+            onLoadTrials={handleLoadTrials}
+            onNavigate={setActiveScreen}
+          />
+        )}
+        {activeScreen === "shortcuts" && (
+          <ShortcutsPage
+            shortcuts={shortcuts}
+            busyAction={busyAction}
+            onSearch={handleSearchShortcuts}
+            onMarkLearned={handleMarkShortcutLearned}
+          />
+        )}
+        {activeScreen === "automations" && (
+          <AutomationsPage
+            plans={plans}
+            busyAction={busyAction}
+            onDraftPlan={handleDraftPlan}
+            onDiscardPlan={handleDiscardPlan}
+            onNavigate={setActiveScreen}
+          />
+        )}
+        {activeScreen === "reports" && (
+          <ReportsPage
+            kpis={kpis}
+            exportPreview={activeExportPreview}
+            exportReceipt={activeExportReceipt}
+            busyAction={busyAction}
+            onGeneratePreview={handleGenerateExportPreview}
+            onConfirmExport={handleConfirmExport}
             onLoadDemo={() => void handleLoadDemo()}
           />
         )}

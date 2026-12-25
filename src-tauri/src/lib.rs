@@ -75,6 +75,18 @@ pub fn run() {
             ipc::activity::activity_get_dashboard_summary,
             ipc::activity::activity_list_intervals,
             ipc::activity::activity_load_fixture_demo,
+            ipc::insights::opportunities_list,
+            ipc::insights::opportunity_review,
+            ipc::insights::trials_record,
+            ipc::insights::trials_summary,
+            ipc::insights::shortcuts_search,
+            ipc::insights::shortcuts_mark_learned,
+            ipc::insights::plans_list,
+            ipc::insights::plans_draft,
+            ipc::insights::plans_discard,
+            ipc::insights::reports_get_weekly_kpis,
+            ipc::insights::export_preview,
+            ipc::insights::export_confirm,
         ])
         .build(tauri::generate_context!())
         .expect("falha ao construir o Second Sight");
