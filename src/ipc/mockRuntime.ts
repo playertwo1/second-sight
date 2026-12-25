@@ -1,10 +1,16 @@
-import { DEFAULT_KNOWN_SAFE_APPS, friendlyAppMeta, generateUuidV4 } from "../components/format";
+import {
+  DEFAULT_KNOWN_SAFE_APPS,
+  durationMinutesValue,
+  friendlyAppMeta,
+  generateUuidV4,
+} from "../components/format";
 import type {
   AllowedDurationMinutes,
   AppBreakdownDto,
   ConsentMode,
   ConsentPreview,
   DashboardSummaryDto,
+  DomainErrorDto,
   IntervalDto,
   IpcTransport,
   RhythmBucketDto,
@@ -13,6 +19,31 @@ import type {
   StopReason,
   TrayStatusDto,
 } from "./types";
+
+function domainError(code: DomainErrorDto["code"], message: string): DomainErrorDto {
+  return { code, message };
+}
+
+function toDurationVariant(raw: unknown): AllowedDurationMinutes {
+  const minutes =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string" && (raw === "M15" || raw === "M30" || raw === "M60" || raw === "M90")
+        ? durationMinutesValue(raw)
+        : Number(raw ?? 30);
+  switch (minutes) {
+    case 15:
+      return "M15";
+    case 30:
+      return "M30";
+    case 60:
+      return "M60";
+    case 90:
+      return "M90";
+    default:
+      throw domainError("INVALID_INPUT", "Duração não permitida. Escolha 15, 30, 60 ou 90 minutos.");
+  }
+}
 
 const FIXTURE_SESSION_ID = "00000000-0000-4000-8000-0000000000d0";
 const POLICY_VERSION = "policy-v1";
@@ -237,17 +268,18 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
         case "session_request": {
           const mode = (args.mode as ConsentMode) ?? "METADATA";
           const appKeys = (args.appKeys as string[]) ?? [];
-          const durationMinutes = Number(args.durationMinutes ?? 30) as AllowedDurationMinutes;
+          const duration = toDurationVariant(args.durationMinutes);
+          const durationMinutes = durationMinutesValue(duration);
           if (mode !== "METADATA") {
-            throw { code: "POLICY_DENIED", message: "Apenas o modo METADATA está habilitado no MVP." };
+            throw domainError("DENIED_SCOPE", "Apenas o modo METADATA está habilitado no MVP.");
           }
           if (appKeys.length === 0) {
-            throw { code: "INVALID_INPUT", message: "Selecione ao menos um aplicativo permitido." };
+            throw domainError("INVALID_INPUT", "Selecione ao menos um aplicativo permitido.");
           }
           const allowedSet = new Set(DEFAULT_KNOWN_SAFE_APPS);
           const invalid = appKeys.find((k) => !allowedSet.has(k));
           if (invalid) {
-            throw { code: "HARD_DENIED", message: `Aplicativo bloqueado ou fora do catálogo seguro: ${invalid}` };
+            throw domainError("DENIED_SCOPE", `Aplicativo bloqueado ou fora do catálogo seguro: ${invalid}`);
           }
           const sorted = [...new Set(appKeys)].sort();
           const now = Date.now();
@@ -255,10 +287,10 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             preview_id: generateUuidV4(),
             schema_version: 1,
             policy_version: POLICY_VERSION,
-            policy_scope_sha256: deterministicHexHash(`${mode}:${durationMinutes}:${sorted.join(",")}`),
+            policy_scope_sha256: deterministicHexHash(`${mode}:${duration}:${sorted.join(",")}`),
             mode,
             allowed_app_ids: sorted.map((k) => `mock-${k}`),
-            duration: durationMinutes,
+            duration,
             requested_at_ms: now,
             expires_at_ms: now + 60_000,
           };
@@ -275,11 +307,18 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
 
         case "session_confirm": {
           const previewId = String(args.previewId ?? "");
-          if (!pendingPreview || pendingPreview.preview_id !== previewId) {
-            throw { code: "INVALID_TRANSITION", message: "Preview expirado ou inválido." };
+          if (!pendingPreview) {
+            throw domainError("CONSENT_REQUIRED", "Nenhum preview de consentimento pendente.");
+          }
+          if (Date.now() > pendingPreview.expires_at_ms) {
+            pendingPreview = null;
+            throw domainError("SESSION_EXPIRED", "Preview expirado. Solicite um novo consentimento.");
+          }
+          if (pendingPreview.preview_id !== previewId) {
+            throw domainError("INVALID_INPUT", "Preview inválido para confirmação.");
           }
           const now = Date.now();
-          const durationMs = Number(pendingPreview.duration) * 60_000;
+          const durationMs = durationMinutesValue(pendingPreview.duration) * 60_000;
           snapshot = {
             schema_version: 1,
             session_id: generateUuidV4(),
@@ -301,7 +340,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
 
         case "session_pause": {
           if (snapshot.state !== "ACTIVE_METADATA") {
-            throw { code: "INVALID_TRANSITION", message: "Apenas uma sessão ativa pode ser pausada." };
+            throw domainError("INVALID_INPUT", "Apenas uma sessão ativa pode ser pausada.");
           }
           snapshot = { ...snapshot, state: "PAUSED" };
           return { ...snapshot } as T;
@@ -309,7 +348,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
 
         case "session_resume": {
           if (snapshot.state !== "PAUSED") {
-            throw { code: "INVALID_TRANSITION", message: "Apenas uma sessão pausada pode ser retomada." };
+            throw domainError("INVALID_INPUT", "Apenas uma sessão pausada pode ser retomada.");
           }
           snapshot = { ...snapshot, state: "ACTIVE_METADATA" };
           return { ...snapshot } as T;
@@ -330,7 +369,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
 
         case "session_reset_safe_off": {
           if (snapshot.state !== "SAFE_OFF") {
-            throw { code: "INVALID_TRANSITION", message: "Reset disponível apenas em SAFE_OFF." };
+            throw domainError("INVALID_INPUT", "Reset disponível apenas em SAFE_OFF.");
           }
           snapshot = {
             ...snapshot,
@@ -352,7 +391,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
           return summarize(intervals, snapshot.state, "fixture_demo") as T;
 
         default:
-          throw { code: "UNKNOWN_COMMAND", message: `Comando IPC desconhecido: ${command}` };
+          throw domainError("UNSUPPORTED", `Comando IPC não suportado: ${command}`);
       }
     },
   };

@@ -4,6 +4,7 @@ import type { ScreenId, SessionState } from "../ipc/types";
 
 interface OnboardingPageProps {
   sessionState: SessionState;
+  backendUnavailable?: boolean;
   onNavigate: (screen: ScreenId) => void;
 }
 
@@ -47,7 +48,11 @@ const NEVER_COLLECTED_ITEMS = [
   },
 ];
 
-export function OnboardingPage({ sessionState, onNavigate }: OnboardingPageProps) {
+export function OnboardingPage({
+  sessionState,
+  backendUnavailable = false,
+  onNavigate,
+}: OnboardingPageProps) {
   const [tab, setTab] = useState<PrivacyTab>("observed");
   const activeList = tab === "observed" ? OBSERVED_ITEMS : NEVER_COLLECTED_ITEMS;
 
@@ -68,7 +73,7 @@ export function OnboardingPage({ sessionState, onNavigate }: OnboardingPageProps
         </div>
 
         <div className="flex flex-col items-end gap-2">
-          <StatusBadge state={sessionState} testId="onboarding-state-badge" />
+          <StatusBadge state={sessionState} unknown={backendUnavailable} testId="onboarding-state-badge" />
           <span
             className="font-mono-tabular rounded-md border px-2 py-0.5 text-[11px]"
             style={{
@@ -177,8 +182,8 @@ export function OnboardingPage({ sessionState, onNavigate }: OnboardingPageProps
             >
               <div className="flex items-center justify-between gap-2">
                 <dt style={{ color: "var(--text-2)" }}>Estado inicial</dt>
-                <dd data-testid="estado-coleta" className="font-mono-tabular font-semibold" style={{ color: "var(--text-1)" }}>
-                  {sessionState}
+                <dd data-testid="estado-coleta" className="font-mono-tabular font-semibold" style={{ color: backendUnavailable ? "var(--danger)" : "var(--text-1)" }}>
+                  {backendUnavailable ? "DESCONHECIDO" : sessionState}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -239,7 +244,7 @@ export function OnboardingPage({ sessionState, onNavigate }: OnboardingPageProps
           >
             <defs>
               <marker id="arrow-muted" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-                <path d="M0,1 L7,4 L0,7 Z" fill="#5D6370" />
+                <path d="M0,1 L7,4 L0,7 Z" fill="#8E99AD" />
               </marker>
               <marker id="arrow-danger" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
                 <path d="M0,1 L7,4 L0,7 Z" fill="#E56B6F" />
@@ -275,7 +280,7 @@ export function OnboardingPage({ sessionState, onNavigate }: OnboardingPageProps
                     y1={43}
                     x2={node.x + 178}
                     y2={43}
-                    stroke="#5D6370"
+                    stroke="#8E99AD"
                     strokeWidth="1.5"
                     markerEnd="url(#arrow-muted)"
                   />

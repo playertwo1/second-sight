@@ -30,10 +30,13 @@ interface AppShellProps {
   activeScreen: ScreenId;
   snapshot: SessionSnapshot;
   trayStatus: TrayStatusDto;
+  backendUnavailable: boolean;
+  globalError: string | null;
   isPreviewFallback: boolean;
   busyAction: boolean;
   onNavigate: (screen: ScreenId) => void;
   onOpenPalette: () => void;
+  onDismissError: () => void;
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
@@ -45,10 +48,13 @@ export function AppShell({
   activeScreen,
   snapshot,
   trayStatus,
+  backendUnavailable,
+  globalError,
   isPreviewFallback,
   busyAction,
   onNavigate,
   onOpenPalette,
+  onDismissError,
   onPause,
   onResume,
   onStop,
@@ -56,6 +62,7 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const meta = sessionStateMeta(snapshot.state);
+  const indicatorHealthy = !backendUnavailable && trayStatus.indicator_healthy;
   const canPause = snapshot.state === "ACTIVE_METADATA";
   const canResume = snapshot.state === "PAUSED";
   const canStop =
@@ -112,7 +119,12 @@ export function AppShell({
             </kbd>
           </button>
 
-          <StatusBadge state={snapshot.state} compact testId="topbar-state-badge" />
+          <StatusBadge
+            state={snapshot.state}
+            unknown={backendUnavailable}
+            compact
+            testId="topbar-state-badge"
+          />
         </div>
       </header>
 
@@ -197,25 +209,38 @@ export function AppShell({
               </span>
               <span
                 className="font-mono-tabular text-xs font-semibold"
-                style={{ color: meta.textColor }}
+                style={{ color: backendUnavailable ? "var(--danger)" : meta.textColor }}
                 data-testid="sidebar-countdown"
               >
-                {canPause || canResume ? formatCountdown(trayStatus.remaining_seconds) : meta.shortLabel}
+                {backendUnavailable
+                  ? "Indisponível"
+                  : canPause || canResume
+                    ? formatCountdown(trayStatus.remaining_seconds)
+                    : meta.shortLabel}
               </span>
             </div>
 
             <div className="mt-2">
-              <StatusBadge state={snapshot.state} testId="sidebar-state-badge" />
+              <StatusBadge
+                state={snapshot.state}
+                unknown={backendUnavailable}
+                testId="sidebar-state-badge"
+              />
             </div>
 
-            <p className="mt-2 text-[11.5px] leading-snug" style={{ color: "var(--text-2)" }}>
-              {meta.description}
+            <p className="mt-2 text-[11.5px] leading-snug" style={{ color: backendUnavailable ? "var(--danger)" : "var(--text-2)" }}>
+              {backendUnavailable
+                ? "Estado desconhecido — Backend indisponível. Não é possível confirmar se há coleta ativa."
+                : meta.description}
             </p>
 
             <div className="mt-2 flex items-center justify-between text-[11px]" style={{ color: "var(--text-3)" }}>
               <span>Indicador</span>
-              <span style={{ color: trayStatus.indicator_healthy ? "var(--ok)" : "var(--danger)" }}>
-                {trayStatus.indicator_healthy ? "Saudável" : "Falha"}
+              <span
+                data-testid="sidebar-indicator-status"
+                style={{ color: indicatorHealthy ? "var(--ok)" : "var(--danger)" }}
+              >
+                {backendUnavailable ? "Indisponível" : indicatorHealthy ? "Saudável" : "Falha"}
               </span>
             </div>
 
@@ -288,7 +313,45 @@ export function AppShell({
 
         {/* Área principal */}
         <main className="min-w-0 flex-1 overflow-y-auto px-5 py-6 md:px-8">
-          <div className="mx-auto max-w-6xl">{children}</div>
+          <div className="mx-auto max-w-6xl">
+            {(backendUnavailable || globalError) && (
+              <div
+                role="alert"
+                data-testid="global-error-banner"
+                className="mb-5 flex flex-wrap items-start justify-between gap-3 rounded-xl px-4 py-3 text-xs"
+                style={{
+                  backgroundColor: "var(--danger-soft)",
+                  border: "1px solid rgba(229, 107, 111, 0.4)",
+                  color: "var(--danger)",
+                }}
+              >
+                <div className="min-w-0 flex-1">
+                  {backendUnavailable && (
+                    <p className="font-semibold">
+                      Estado desconhecido — Backend indisponível
+                    </p>
+                  )}
+                  {globalError && (
+                    <p className={backendUnavailable ? "mt-0.5 opacity-95" : "font-medium"}>
+                      {globalError}
+                    </p>
+                  )}
+                </div>
+                {globalError && (
+                  <button
+                    type="button"
+                    onClick={onDismissError}
+                    aria-label="Dispensar erro"
+                    className="btn-secondary shrink-0 rounded-lg px-2.5 py-1 text-[11px]"
+                    style={{ color: "var(--text-1)" }}
+                  >
+                    Dispensar
+                  </button>
+                )}
+              </div>
+            )}
+            {children}
+          </div>
         </main>
       </div>
     </div>

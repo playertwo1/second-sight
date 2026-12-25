@@ -1,14 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { friendlyAppMeta, HARD_DENY_CATEGORIES } from "../components/format";
+import {
+  durationMinutesValue,
+  formatDurationMinutes,
+  friendlyAppMeta,
+  HARD_DENY_CATEGORIES,
+} from "../components/format";
 import { StatusBadge } from "../components/StatusBadge";
-import type { AllowedDurationMinutes, ConsentPreview, SessionSnapshot } from "../ipc/types";
+import type {
+  AllowedDurationMinutes,
+  ConsentPreview,
+  SessionSnapshot,
+} from "../ipc/types";
 
 interface NewSessionPageProps {
   snapshot: SessionSnapshot;
+  backendUnavailable?: boolean;
   availableApps: string[];
   preview: ConsentPreview | null;
   busyAction: boolean;
-  errorMessage: string | null;
   onRequestPreview: (appKeys: string[], durationMinutes: AllowedDurationMinutes) => void;
   onConfirmPreview: (previewId: string) => void;
   onCancelPreview: () => void;
@@ -16,14 +25,14 @@ interface NewSessionPageProps {
   onStopSession: () => void;
 }
 
-const DURATION_OPTIONS: AllowedDurationMinutes[] = [15, 30, 60, 90];
+const DURATION_OPTIONS: AllowedDurationMinutes[] = ["M15", "M30", "M60", "M90"];
 
 export function NewSessionPage({
   snapshot,
+  backendUnavailable = false,
   availableApps,
   preview,
   busyAction,
-  errorMessage,
   onRequestPreview,
   onConfirmPreview,
   onCancelPreview,
@@ -34,7 +43,7 @@ export function NewSessionPage({
     availableApps.filter((k) => ["code", "obsidian", "figma", "explorer"].includes(k)),
   );
   const initializedRef = useRef(selectedApps.length > 0);
-  const [duration, setDuration] = useState<AllowedDurationMinutes>(30);
+  const [duration, setDuration] = useState<AllowedDurationMinutes>("M30");
   const [search, setSearch] = useState("");
 
   useEffect(() => {
@@ -71,7 +80,7 @@ export function NewSessionPage({
     snapshot.state === "PAUSED" ||
     snapshot.state === "SAFE_OFF";
 
-  const dialRatio = duration / 90;
+  const dialRatio = durationMinutesValue(duration) / 90;
   const dialR = 38;
   const dialCirc = 2 * Math.PI * dialR;
   const dialOffset = dialCirc * (1 - dialRatio);
@@ -90,7 +99,7 @@ export function NewSessionPage({
             Fluxo em 2 passos: gere um preview verificável com hash do escopo e confirme explicitamente.
           </p>
         </div>
-        <StatusBadge state={snapshot.state} testId="session-state-badge" />
+        <StatusBadge state={snapshot.state} unknown={backendUnavailable} testId="session-state-badge" />
       </header>
 
       {snapshot.state === "SAFE_OFF" && (
@@ -112,20 +121,6 @@ export function NewSessionPage({
           <button type="button" disabled={busyAction} onClick={onResetSafeOff} className="btn-primary rounded-lg px-3.5 py-2 text-xs">
             Resetar para OFF
           </button>
-        </div>
-      )}
-
-      {errorMessage && (
-        <div
-          role="alert"
-          className="rounded-xl p-3.5 text-xs"
-          style={{
-            backgroundColor: "var(--danger-soft)",
-            border: "1px solid rgba(229,107,111,0.35)",
-            color: "var(--danger)",
-          }}
-        >
-          {errorMessage}
         </div>
       )}
 
@@ -220,7 +215,7 @@ export function NewSessionPage({
                   />
                 </svg>
                 <span className="font-mono-tabular absolute text-sm font-semibold" style={{ color: "var(--text-1)" }}>
-                  {duration}m
+                  {durationMinutesValue(duration)}m
                 </span>
               </div>
 
@@ -247,7 +242,7 @@ export function NewSessionPage({
                         border: selected ? "1px solid var(--border-strong)" : "1px solid transparent",
                       }}
                     >
-                      {opt} min
+                      {formatDurationMinutes(opt)}
                     </button>
                   );
                 })}
@@ -282,7 +277,7 @@ export function NewSessionPage({
                   <div className="flex justify-between gap-2">
                     <dt style={{ color: "var(--text-2)" }}>Duração</dt>
                     <dd className="font-mono-tabular" style={{ color: "var(--text-1)" }}>
-                      {String(preview.duration)} min
+                      {formatDurationMinutes(preview.duration)}
                     </dd>
                   </div>
                   <div className="pt-1">

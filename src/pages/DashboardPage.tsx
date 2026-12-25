@@ -12,6 +12,7 @@ import type { DashboardSummaryDto, IntervalDto, ScreenId, SessionSnapshot, TrayS
 interface DashboardPageProps {
   snapshot: SessionSnapshot;
   trayStatus: TrayStatusDto;
+  backendUnavailable?: boolean;
   summary: DashboardSummaryDto;
   intervals: IntervalDto[];
   busyAction: boolean;
@@ -27,6 +28,7 @@ const APP_COLORS = ["#6C8CFF", "#38C985", "#9B8CFF", "#E5A93B", "#56B6C2", "#929
 export function DashboardPage({
   snapshot,
   trayStatus,
+  backendUnavailable = false,
   summary,
   intervals,
   busyAction,
@@ -39,8 +41,8 @@ export function DashboardPage({
   const [hoveredBucket, setHoveredBucket] = useState<number | null>(null);
   const meta = sessionStateMeta(snapshot.state);
   const hasData = summary.total_ms > 0;
-  const isActive = snapshot.state === "ACTIVE_METADATA";
-  const isPaused = snapshot.state === "PAUSED";
+  const isActive = !backendUnavailable && snapshot.state === "ACTIVE_METADATA";
+  const isPaused = !backendUnavailable && snapshot.state === "PAUSED";
 
   const plannedSeconds = Math.max(1, Math.round((snapshot.planned_ms || 3600_000) / 1000));
   const ringProgress =
@@ -112,7 +114,11 @@ export function DashboardPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <StatusBadge state={snapshot.state} testId="dashboard-state-badge" />
+          <StatusBadge
+            state={snapshot.state}
+            unknown={backendUnavailable}
+            testId="dashboard-state-badge"
+          />
           <button type="button" disabled={busyAction} onClick={onLoadDemo} className="btn-secondary rounded-lg px-3 py-1.5 text-xs">
             {hasData ? "Recarregar demo" : "Carregar demonstração"}
           </button>
@@ -223,7 +229,7 @@ export function DashboardPage({
                       onBlur={() => setHoveredBucket(null)}
                     />
                     {idx % 2 === 0 && (
-                      <text x={pt.x} y="148" textAnchor="middle" fill="#5D6370" fontSize="10">
+                      <text x={pt.x} y="148" textAnchor="middle" fill="#8E99AD" fontSize="10">
                         {summary.rhythm_buckets[idx]?.label}
                       </text>
                     )}
@@ -251,22 +257,41 @@ export function DashboardPage({
                   cy="56"
                   r={ringRadius}
                   fill="none"
-                  stroke={isActive ? "#38C985" : isPaused ? "#E5A93B" : "#5D6370"}
+                  stroke={backendUnavailable ? "#E56B6F" : isActive ? "#38C985" : isPaused ? "#E5A93B" : "#8E99AD"}
                   strokeWidth="8"
                   strokeLinecap="round"
                   strokeDasharray={ringCirc}
-                  strokeDashoffset={ringOffset}
+                  strokeDashoffset={backendUnavailable ? ringCirc : ringOffset}
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                <span className="font-mono-tabular text-lg font-semibold" style={{ color: "var(--text-1)" }}>
-                  {isActive || isPaused ? formatCountdown(trayStatus.remaining_seconds) : meta.shortLabel}
+                <span
+                  data-testid="dashboard-clock-value"
+                  className="font-mono-tabular text-sm font-semibold"
+                  style={{ color: backendUnavailable ? "var(--danger)" : "var(--text-1)" }}
+                >
+                  {backendUnavailable
+                    ? "Indisponível"
+                    : isActive || isPaused
+                      ? formatCountdown(trayStatus.remaining_seconds)
+                      : meta.shortLabel}
                 </span>
-                <span className="text-[10.5px]" style={{ color: "var(--text-3)" }}>
-                  {isActive ? "restante" : isPaused ? "pausada" : "sem sessão"}
+                <span className="text-[10.5px]" style={{ color: backendUnavailable ? "var(--danger)" : "var(--text-3)" }}>
+                  {backendUnavailable
+                    ? "Estado desconhecido"
+                    : isActive
+                      ? "restante"
+                      : isPaused
+                        ? "pausada"
+                        : "sem sessão"}
                 </span>
               </div>
             </div>
+            {backendUnavailable && (
+              <p className="mb-3 text-center text-[11px] font-medium" style={{ color: "var(--danger)" }}>
+                Estado desconhecido — Backend indisponível
+              </p>
+            )}
 
             <div className="flex w-full gap-2">
               {isActive && (
@@ -349,14 +374,26 @@ export function DashboardPage({
                   const widthPct = (interval.duration_ms / totalIntervalSpan) * 100;
                   const isUnobserved = interval.state === "unobserved";
                   const isIdle = interval.state === "idle";
+                  const blockLabel = isUnobserved
+                    ? "Intervalo não observado"
+                    : isIdle
+                      ? interval.app_label
+                        ? `${interval.app_label} (Ocioso)`
+                        : "Ocioso"
+                      : interval.app_label ?? "Ativo";
                   return (
                     <div
                       key={interval.id}
-                      title={`${interval.app_label ?? "Intervalo não observado"} · ${formatDurationMs(interval.duration_ms)}`}
+                      data-state={interval.state}
+                      title={`${blockLabel} · ${formatDurationMs(interval.duration_ms)}`}
                       className={isUnobserved ? "unobserved-hatch h-full" : "h-full"}
                       style={{
                         width: `${widthPct}%`,
-                        backgroundColor: isUnobserved ? undefined : isIdle ? "rgba(229, 169, 59, 0.35)" : "rgba(108, 140, 255, 0.52)",
+                        backgroundColor: isUnobserved
+                          ? undefined
+                          : isIdle
+                            ? "rgba(229, 169, 59, 0.58)"
+                            : "rgba(108, 140, 255, 0.52)",
                         borderRight: "1px solid rgba(10, 11, 13, 0.7)",
                       }}
                     />
@@ -369,7 +406,7 @@ export function DashboardPage({
                   Ativo (app permitido)
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: "rgba(229, 169, 59, 0.35)" }} />
+                  <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: "rgba(229, 169, 59, 0.58)", border: "1px solid rgba(229, 169, 59, 0.75)" }} />
                   Ocioso
                 </span>
                 <span className="inline-flex items-center gap-1.5">

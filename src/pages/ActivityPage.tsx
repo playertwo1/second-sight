@@ -10,13 +10,16 @@ import type { ActivityState, IntervalDto } from "../ipc/types";
 
 interface ActivityPageProps {
   intervals: IntervalDto[];
+  dataSource: string;
   busyAction: boolean;
   onLoadDemo: () => void;
 }
 
 type StateFilter = "all" | ActivityState;
 
-export function ActivityPage({ intervals, busyAction, onLoadDemo }: ActivityPageProps) {
+type LaneKind = "app" | "idle" | "unobserved";
+
+export function ActivityPage({ intervals, dataSource, busyAction, onLoadDemo }: ActivityPageProps) {
   const [filter, setFilter] = useState<StateFilter>("all");
   const [scrubberMs, setScrubberMs] = useState<number>(0);
 
@@ -43,17 +46,30 @@ export function ActivityPage({ intervals, busyAction, onLoadDemo }: ActivityPage
   }, [filter, intervals]);
 
   const lanes = useMemo(() => {
-    const appLanes = new Map<string, { label: string; items: IntervalDto[]; isGap: boolean }>();
+    const appLanes = new Map<string, { label: string; items: IntervalDto[]; kind: LaneKind }>();
     for (const item of intervals) {
-      if (item.state === "unobserved" || item.app_key === null) {
+      if (item.state === "unobserved") {
         const key = "__unobserved__";
-        const current = appLanes.get(key) ?? { label: "Intervalo não observado", items: [], isGap: true };
+        const current = appLanes.get(key) ?? {
+          label: "Intervalo não observado",
+          items: [],
+          kind: "unobserved" as const,
+        };
         current.items.push(item);
         appLanes.set(key, current);
-      } else {
+      } else if (item.state === "idle" && item.app_key === null) {
+        const key = "__idle__";
+        const current = appLanes.get(key) ?? {
+          label: "Ocioso",
+          items: [],
+          kind: "idle" as const,
+        };
+        current.items.push(item);
+        appLanes.set(key, current);
+      } else if (item.app_key) {
         const key = item.app_key;
         const label = item.app_label ?? friendlyAppMeta(item.app_key).label;
-        const current = appLanes.get(key) ?? { label, items: [], isGap: false };
+        const current = appLanes.get(key) ?? { label, items: [], kind: "app" as const };
         current.items.push(item);
         appLanes.set(key, current);
       }
@@ -113,6 +129,21 @@ export function ActivityPage({ intervals, busyAction, onLoadDemo }: ActivityPage
         </div>
       </header>
 
+      {dataSource === "fixture_demo" && intervals.length > 0 && (
+        <div
+          role="status"
+          data-testid="activity-demo-banner"
+          className="flex items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-xs"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            border: "1px solid rgba(108, 140, 255, 0.35)",
+            color: "var(--text-1)",
+          }}
+        >
+          <span>Dados sintéticos de demonstração — nenhuma coleta real ativa</span>
+        </div>
+      )}
+
       {intervals.length === 0 ? (
         <section className="mica-panel rounded-2xl p-8 text-center">
           <p className="font-display text-base font-semibold" style={{ color: "var(--text-1)" }}>
@@ -161,8 +192,22 @@ export function ActivityPage({ intervals, busyAction, onLoadDemo }: ActivityPage
 
             <div className="space-y-2.5">
               {lanes.map((lane) => (
-                <div key={lane.key} className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12 sm:gap-3">
-                  <div className="truncate text-xs font-medium sm:col-span-3" style={{ color: lane.isGap ? "var(--text-3)" : "var(--text-1)" }}>
+                <div
+                  key={lane.key}
+                  data-lane-kind={lane.kind}
+                  className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12 sm:gap-3"
+                >
+                  <div
+                    className="truncate text-xs font-medium sm:col-span-3"
+                    style={{
+                      color:
+                        lane.kind === "unobserved"
+                          ? "var(--text-3)"
+                          : lane.kind === "idle"
+                            ? "var(--warn)"
+                            : "var(--text-1)",
+                    }}
+                  >
                     {lane.label}
                   </div>
                   <div
@@ -177,7 +222,7 @@ export function ActivityPage({ intervals, busyAction, onLoadDemo }: ActivityPage
                       return (
                         <div
                           key={item.id}
-                          title={`${isUnobs ? "Intervalo não observado" : item.app_label ?? "Ocioso"} · ${formatDurationMs(item.duration_ms)}`}
+                          title={`${isUnobs ? "Intervalo não observado" : isIdle ? item.app_label ?? "Ocioso" : item.app_label ?? "Ativo"} · ${formatDurationMs(item.duration_ms)}`}
                           className={isUnobs ? "unobserved-hatch absolute top-0.5 bottom-0.5 rounded-sm" : "absolute top-0.5 bottom-0.5 rounded-sm"}
                           style={{
                             left: `${leftPct}%`,
@@ -185,8 +230,9 @@ export function ActivityPage({ intervals, busyAction, onLoadDemo }: ActivityPage
                             backgroundColor: isUnobs
                               ? undefined
                               : isIdle
-                                ? "rgba(229, 169, 59, 0.45)"
+                                ? "rgba(229, 169, 59, 0.58)"
                                 : "rgba(108, 140, 255, 0.62)",
+                            border: isIdle ? "1px solid rgba(229, 169, 59, 0.78)" : undefined,
                           }}
                         />
                       );
@@ -222,6 +268,24 @@ export function ActivityPage({ intervals, busyAction, onLoadDemo }: ActivityPage
               />
               <span className="font-mono-tabular text-[11px]" style={{ color: "var(--text-3)" }}>
                 {formatOffsetClock(bounds.max)}
+              </span>
+            </div>
+
+            <div className="mt-3 flex flex-wrap gap-4 text-[11px]" style={{ color: "var(--text-2)" }}>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: "rgba(108, 140, 255, 0.62)" }} />
+                Ativo (app permitido)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="h-2.5 w-2.5 rounded-sm"
+                  style={{ backgroundColor: "rgba(229, 169, 59, 0.58)", border: "1px solid rgba(229, 169, 59, 0.78)" }}
+                />
+                Ocioso
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="unobserved-hatch h-2.5 w-2.5 rounded-sm" />
+                Intervalo não observado
               </span>
             </div>
           </section>
@@ -260,10 +324,22 @@ export function ActivityPage({ intervals, busyAction, onLoadDemo }: ActivityPage
                       <td className="font-mono-tabular px-4 py-2.5">
                         {formatDurationMs(interval.duration_ms)}
                       </td>
-                      <td className="px-4 py-2.5 font-medium" style={{ color: interval.state === "unobserved" ? "var(--text-3)" : "var(--text-1)" }}>
+                      <td
+                        className="px-4 py-2.5 font-medium"
+                        style={{
+                          color:
+                            interval.state === "unobserved"
+                              ? "var(--text-3)"
+                              : interval.state === "idle"
+                                ? "var(--warn)"
+                                : "var(--text-1)",
+                        }}
+                      >
                         {interval.state === "unobserved"
                           ? "Intervalo não observado"
-                          : interval.app_label ?? "—"}
+                          : interval.state === "idle"
+                            ? interval.app_label ?? "Ocioso"
+                            : interval.app_label ?? "—"}
                       </td>
                       <td className="px-4 py-2.5" style={{ color: interval.state === "active" ? "var(--ok)" : interval.state === "idle" ? "var(--warn)" : "var(--text-2)" }}>
                         {activityStateLabel(interval.state)}

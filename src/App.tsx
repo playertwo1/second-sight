@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "./components/AppShell";
 import { CommandPalette } from "./components/CommandPalette";
 import { generateUuidV4, parseIpcError } from "./components/format";
@@ -78,7 +78,38 @@ export default function App() {
   const [summary, setSummary] = useState<DashboardSummaryDto>(INITIAL_SUMMARY);
   const [intervals, setIntervals] = useState<IntervalDto[]>([]);
   const [busyAction, setBusyAction] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [backendUnavailable, setBackendUnavailable] = useState(false);
+  const [globalError, setGlobalError] = useState<string | null>(null);
+  const errorFromBackendRef = useRef(false);
+
+  const reportBackendFailure = useCallback((err: unknown) => {
+    setBackendUnavailable(true);
+    setTrayStatus((prev) => ({ ...prev, indicator_healthy: false }));
+    errorFromBackendRef.current = true;
+    setGlobalError(parseIpcError(err));
+  }, []);
+
+  const reportActionError = useCallback((err: unknown) => {
+    errorFromBackendRef.current = false;
+    setGlobalError(parseIpcError(err));
+  }, []);
+
+  const clearBackendFailure = useCallback(() => {
+    setBackendUnavailable(false);
+    if (errorFromBackendRef.current) {
+      setGlobalError(null);
+      errorFromBackendRef.current = false;
+    }
+  }, []);
+
+  const dismissError = useCallback(() => {
+    setGlobalError(null);
+    errorFromBackendRef.current = false;
+  }, []);
+
+  const closePalette = useCallback(() => {
+    setPaletteOpen(false);
+  }, []);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -94,10 +125,11 @@ export default function App() {
       setAvailableApps(nextApps);
       setSummary(nextSummary);
       setIntervals(nextIntervals);
+      clearBackendFailure();
     } catch (err) {
-      setErrorMessage(parseIpcError(err));
+      reportBackendFailure(err);
     }
-  }, []);
+  }, [clearBackendFailure, reportBackendFailure]);
 
   useEffect(() => {
     let active = true;
@@ -115,31 +147,50 @@ export default function App() {
         setAvailableApps(nextApps);
         setSummary(nextSummary);
         setIntervals(nextIntervals);
+        clearBackendFailure();
       })
       .catch((err: unknown) => {
         if (!active) return;
-        setErrorMessage(parseIpcError(err));
+        reportBackendFailure(err);
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [clearBackendFailure, reportBackendFailure]);
 
-  // Atualiza contagem regressiva sincronizada com tray_get_status apenas em sessão ativa/pausada.
+  // Atualiza contagem regressiva sincronizada com tray_get_status e session_get_state.
+  // Também tenta recuperar automaticamente quando o backend estava indisponível.
   useEffect(() => {
-    if (snapshot.state !== "ACTIVE_METADATA" && snapshot.state !== "PAUSED") return;
+    if (
+      snapshot.state !== "ACTIVE_METADATA" &&
+      snapshot.state !== "PAUSED" &&
+      !backendUnavailable
+    ) {
+      return;
+    }
+    let active = true;
     const timer = window.setInterval(() => {
-      void trayGetStatus()
-        .then((nextTray) => {
+      void Promise.all([trayGetStatus(), sessionGetState()])
+        .then(([nextTray, nextSnap]) => {
+          if (!active) return;
+          const wasUnavailable = backendUnavailable;
           setTrayStatus(nextTray);
-          if (nextTray.state !== snapshot.state) {
+          setSnapshot(nextSnap);
+          clearBackendFailure();
+          if (wasUnavailable || nextTray.state !== snapshot.state || nextSnap.state !== snapshot.state) {
             void refreshAll();
           }
         })
-        .catch(() => undefined);
+        .catch((err: unknown) => {
+          if (!active) return;
+          reportBackendFailure(err);
+        });
     }, 1000);
-    return () => window.clearInterval(timer);
-  }, [refreshAll, snapshot.state]);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [backendUnavailable, clearBackendFailure, refreshAll, reportBackendFailure, snapshot.state]);
 
   // Atalho global Ctrl+K / Cmd+K para busca rápida.
   useEffect(() => {
@@ -155,7 +206,7 @@ export default function App() {
 
   const handleLoadDemo = useCallback(async () => {
     setBusyAction(true);
-    setErrorMessage(null);
+    dismissError();
     try {
       const [nextSummary, nextIntervals] = await Promise.all([
         activityLoadFixtureDemo(),
@@ -164,16 +215,16 @@ export default function App() {
       setSummary(nextSummary);
       setIntervals(nextIntervals);
     } catch (err) {
-      setErrorMessage(parseIpcError(err));
+      reportActionError(err);
     } finally {
       setBusyAction(false);
     }
-  }, []);
+  }, [dismissError, reportActionError]);
 
   const handleRequestPreview = useCallback(
     async (appKeys: string[], durationMinutes: AllowedDurationMinutes) => {
       setBusyAction(true);
-      setErrorMessage(null);
+      dismissError();
       try {
         const nextPreview = await sessionRequest({
           requestId: generateUuidV4(),
@@ -184,18 +235,18 @@ export default function App() {
         setPreview(nextPreview);
         await refreshAll();
       } catch (err) {
-        setErrorMessage(parseIpcError(err));
+        reportActionError(err);
       } finally {
         setBusyAction(false);
       }
     },
-    [refreshAll],
+    [dismissError, refreshAll, reportActionError],
   );
 
   const handleConfirmPreview = useCallback(
     async (previewId: string) => {
       setBusyAction(true);
-      setErrorMessage(null);
+      dismissError();
       try {
         const nextSnap = await sessionConfirm({
           requestId: generateUuidV4(),
@@ -206,17 +257,17 @@ export default function App() {
         await refreshAll();
         setActiveScreen("dashboard");
       } catch (err) {
-        setErrorMessage(parseIpcError(err));
+        reportActionError(err);
       } finally {
         setBusyAction(false);
       }
     },
-    [refreshAll],
+    [dismissError, refreshAll, reportActionError],
   );
 
   const handleCancelPreview = useCallback(async () => {
     setBusyAction(true);
-    setErrorMessage(null);
+    dismissError();
     try {
       await sessionStop({
         requestId: generateUuidV4(),
@@ -225,17 +276,18 @@ export default function App() {
       });
       setPreview(null);
       await refreshAll();
-    } catch {
+    } catch (err) {
       setPreview(null);
+      reportActionError(err);
     } finally {
       setBusyAction(false);
     }
-  }, [refreshAll, snapshot.session_id]);
+  }, [dismissError, refreshAll, reportActionError, snapshot.session_id]);
 
   const handlePause = useCallback(async () => {
     if (!snapshot.session_id) return;
     setBusyAction(true);
-    setErrorMessage(null);
+    dismissError();
     try {
       const nextSnap = await sessionPause({
         requestId: generateUuidV4(),
@@ -244,16 +296,16 @@ export default function App() {
       setSnapshot(nextSnap);
       await refreshAll();
     } catch (err) {
-      setErrorMessage(parseIpcError(err));
+      reportActionError(err);
     } finally {
       setBusyAction(false);
     }
-  }, [refreshAll, snapshot.session_id]);
+  }, [dismissError, refreshAll, reportActionError, snapshot.session_id]);
 
   const handleResume = useCallback(async () => {
     if (!snapshot.session_id) return;
     setBusyAction(true);
-    setErrorMessage(null);
+    dismissError();
     try {
       const nextSnap = await sessionResume({
         requestId: generateUuidV4(),
@@ -262,15 +314,15 @@ export default function App() {
       setSnapshot(nextSnap);
       await refreshAll();
     } catch (err) {
-      setErrorMessage(parseIpcError(err));
+      reportActionError(err);
     } finally {
       setBusyAction(false);
     }
-  }, [refreshAll, snapshot.session_id]);
+  }, [dismissError, refreshAll, reportActionError, snapshot.session_id]);
 
   const handleStop = useCallback(async () => {
     setBusyAction(true);
-    setErrorMessage(null);
+    dismissError();
     try {
       const nextSnap = await sessionStop({
         requestId: generateUuidV4(),
@@ -281,25 +333,25 @@ export default function App() {
       setPreview(null);
       await refreshAll();
     } catch (err) {
-      setErrorMessage(parseIpcError(err));
+      reportActionError(err);
     } finally {
       setBusyAction(false);
     }
-  }, [refreshAll, snapshot.session_id]);
+  }, [dismissError, refreshAll, reportActionError, snapshot.session_id]);
 
   const handleResetSafeOff = useCallback(async () => {
     setBusyAction(true);
-    setErrorMessage(null);
+    dismissError();
     try {
       const nextSnap = await sessionResetSafeOff();
       setSnapshot(nextSnap);
       await refreshAll();
     } catch (err) {
-      setErrorMessage(parseIpcError(err));
+      reportActionError(err);
     } finally {
       setBusyAction(false);
     }
-  }, [refreshAll]);
+  }, [dismissError, refreshAll, reportActionError]);
 
   return (
     <>
@@ -307,22 +359,30 @@ export default function App() {
         activeScreen={activeScreen}
         snapshot={snapshot}
         trayStatus={trayStatus}
+        backendUnavailable={backendUnavailable}
+        globalError={globalError}
         isPreviewFallback={!isTauriRuntime()}
         busyAction={busyAction}
         onNavigate={setActiveScreen}
         onOpenPalette={() => setPaletteOpen(true)}
+        onDismissError={dismissError}
         onPause={() => void handlePause()}
         onResume={() => void handleResume()}
         onStop={() => void handleStop()}
         onResetSafeOff={() => void handleResetSafeOff()}
       >
         {activeScreen === "onboarding" && (
-          <OnboardingPage sessionState={snapshot.state} onNavigate={setActiveScreen} />
+          <OnboardingPage
+            sessionState={snapshot.state}
+            backendUnavailable={backendUnavailable}
+            onNavigate={setActiveScreen}
+          />
         )}
         {activeScreen === "dashboard" && (
           <DashboardPage
             snapshot={snapshot}
             trayStatus={trayStatus}
+            backendUnavailable={backendUnavailable}
             summary={summary}
             intervals={intervals}
             busyAction={busyAction}
@@ -336,10 +396,10 @@ export default function App() {
         {activeScreen === "session" && (
           <NewSessionPage
             snapshot={snapshot}
+            backendUnavailable={backendUnavailable}
             availableApps={availableApps}
             preview={preview}
             busyAction={busyAction}
-            errorMessage={errorMessage}
             onRequestPreview={(apps, dur) => void handleRequestPreview(apps, dur)}
             onConfirmPreview={(previewId) => void handleConfirmPreview(previewId)}
             onCancelPreview={() => void handleCancelPreview()}
@@ -350,6 +410,7 @@ export default function App() {
         {activeScreen === "activity" && (
           <ActivityPage
             intervals={intervals}
+            dataSource={summary.data_source}
             busyAction={busyAction}
             onLoadDemo={() => void handleLoadDemo()}
           />
@@ -359,7 +420,7 @@ export default function App() {
       <CommandPalette
         open={paletteOpen}
         sessionState={snapshot.state}
-        onClose={() => setPaletteOpen(false)}
+        onClose={closePalette}
         onNavigate={setActiveScreen}
         onLoadDemo={() => void handleLoadDemo()}
         onPause={() => void handlePause()}

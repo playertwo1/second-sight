@@ -1,4 +1,9 @@
-import type { ActivityState, ObservationQuality, SessionState } from "../ipc/types";
+import type {
+  ActivityState,
+  AllowedDurationMinutes,
+  ObservationQuality,
+  SessionState,
+} from "../ipc/types";
 
 export const KNOWN_SAFE_LABELS: Record<string, { label: string; group: string; monogram: string }> = {
   code: { label: "VS Code", group: "Desenvolvimento", monogram: "VS" },
@@ -75,6 +80,26 @@ export function friendlyAppMeta(appKey: string): { label: string; group: string;
     group: "Permitido",
     monogram: label.slice(0, 2).toUpperCase(),
   };
+}
+
+export function durationMinutesValue(duration: AllowedDurationMinutes | number): number {
+  if (typeof duration === "number") {
+    return Number.isFinite(duration) ? duration : 0;
+  }
+  switch (duration) {
+    case "M15":
+      return 15;
+    case "M30":
+      return 30;
+    case "M60":
+      return 60;
+    case "M90":
+      return 90;
+  }
+}
+
+export function formatDurationMinutes(duration: AllowedDurationMinutes | number): string {
+  return `${durationMinutesValue(duration)} min`;
 }
 
 export function formatDurationMs(ms: number): string {

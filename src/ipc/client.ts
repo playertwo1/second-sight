@@ -1,4 +1,5 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { durationMinutesValue } from "../components/format";
 import { createMockIpcTransport } from "./mockRuntime";
 import type {
   ConsentPreview,
@@ -49,7 +50,7 @@ export function sessionRequest(args: SessionRequestArgs): Promise<ConsentPreview
     requestId: args.requestId,
     mode: args.mode,
     appKeys: args.appKeys,
-    durationMinutes: args.durationMinutes,
+    durationMinutes: durationMinutesValue(args.durationMinutes),
   });
 }
 

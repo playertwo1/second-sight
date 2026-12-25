@@ -37,7 +37,13 @@ function CommandPaletteDialog({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const items = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
@@ -121,7 +127,61 @@ function CommandPaletteDialog({
   }, [onLoadDemo, onNavigate, onPause, onResume, onStop, query, sessionState]);
 
   useEffect(() => {
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     inputRef.current?.focus();
+
+    const getFocusable = (): HTMLElement[] => {
+      const root = dialogRef.current;
+      if (!root) return [];
+      return Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), [href], select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key === "Tab") {
+        const focusable = getFocusable();
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement;
+        if (!dialogRef.current?.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    const onFocusIn = (event: FocusEvent) => {
+      const root = dialogRef.current;
+      if (!root) return;
+      if (event.target instanceof Node && !root.contains(event.target)) {
+        inputRef.current?.focus();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("focusin", onFocusIn);
+      previouslyFocused?.focus();
+    };
   }, []);
 
   const safeIndex = items.length === 0 ? 0 : Math.min(activeIndex, items.length - 1);
@@ -136,7 +196,7 @@ function CommandPaletteDialog({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="mica-elevated w-full max-w-lg overflow-hidden rounded-xl">
+      <div ref={dialogRef} className="mica-elevated w-full max-w-lg overflow-hidden rounded-xl">
         <div
           className="flex items-center gap-3 px-4 py-3"
           style={{ borderBottom: "1px solid var(--border)" }}
