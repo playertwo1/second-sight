@@ -1,6 +1,6 @@
 # Etapa: MVP 1.0 + Spike Visual (Second Sight)
 
-**Estado:** Em andamento (`CP0`–`CP7` concluídos; Onda 3 `S08` ∥ `S09` em preparação). Atualizado em 25/12/2026.
+**Estado:** Em andamento (`CP0`–`CP9` concluídos; Onda 4 `S10` — QA, Segurança Canário, Carga 30d, Benchmarks e SBOM — em execução). Atualizado em 25/12/2026.
 
 **Objetivo:** Entregar o consultor individual local para Windows 11 (`Tauri v2 + Rust + React/TS`) validado com piloto de 7 dias e zero vazamento de privacidade. **Critério de abandono/redução:** se no `CP10` a coleta de metadados não agregar valor real (`< 70%` hipóteses úteis ou `< 2` melhorias confirmadas), remover a coleta em vez de ampliar intrusão.
 
@@ -18,9 +18,9 @@ Este arquivo é só um índice. Para trabalhar numa fatia, leia apenas o documen
 | **S05** | `PR-04` | Motor determinístico `R01`/`R02`, evidências, deduplicação e feedback imutável | **CP5** | **Concluída (`PASS`)** | [S05 — Regras R01/R02 e Evidências](mvp/S05-REGRAS-EVIDENCIAS.md) |
 | **S06** | `PR-05` | Catálogo de atalhos (`R05`), ensaios pareados, planos MD sem executor e export preview | **CP6** | **Concluída (`PASS`)** | [S06 — Atalhos, Ensaios, Planos e Export](mvp/S06-ATALHOS-ENSAIOS-EXPORT.md) |
 | **S07** | `PR-06` | Design System Obsidian Mica + telas `01–04` e System Tray integrados via IPC | **CP7** | **Concluída (`PASS`)** | [S07 — UI Base: Telas 01–04 e Tray](mvp/S07-UI-BASE-01-04.md) |
-| **S08** | `PR-07` | Telas `05–09` completas (Oportunidades, Revisão, Atalhos, Automações, Relatórios) | **CP8** | Em andamento | [S08 — UI Fluxo: Telas 05–09](mvp/S08-UI-FLUXO-05-09.md) |
-| **S09** | `PR-08` | Telas `10–11`, `Doctor` redigido, scripts PowerShell e instalador Windows sem admin | **CP9** | Em andamento | [S09 — UI Controle, Doctor e Packaging](mvp/S09-UI-CONTROLE-DOCTOR-PACKAGE.md) |
-| **S10** | `PR-09` | Todos P0 (`AC01–22`, `AC27–28`), testes canário, carga 30d, benchmarks, SBOM e piloto | **CP10** | Não iniciada | [S10 — QA, Segurança Canário e Piloto](mvp/S10-QA-SEGURANCA-PILOTO.md) |
+| **S08** | `PR-07` | Telas `05–09` completas (Oportunidades, Revisão, Atalhos, Automações, Relatórios) | **CP8** | **Concluída (`PASS`)** | [S08 — UI Fluxo: Telas 05–09](mvp/S08-UI-FLUXO-05-09.md) |
+| **S09** | `PR-08` | Telas `10–11`, `Doctor` redigido, scripts PowerShell e instalador Windows sem admin | **CP9** | **Concluída (`PASS`)** | [S09 — UI Controle, Doctor e Packaging](mvp/S09-UI-CONTROLE-DOCTOR-PACKAGE.md) |
+| **S10** | `PR-09` | Todos P0 (`AC01–22`, `AC27–28`), testes canário, carga 30d, benchmarks, SBOM e piloto | **CP10** | Em andamento | [S10 — QA, Segurança Canário e Piloto](mvp/S10-QA-SEGURANCA-PILOTO.md) |
 | **S11** | `PR-10` | Spike visual one-shot (`12`) só em fixture, indicador nativo, `0 B` persistidos (`AC23`) | **CP11** | Condicional a `CP10` | [S11 — Spike Visual Isolado](mvp/S11-SPIKE-VISUAL.md) |
 
 ## Regras da etapa
