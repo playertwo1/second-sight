@@ -133,6 +133,7 @@ export default function App() {
   const [activeExportReceipt, setActiveExportReceipt] = useState<ExportReceiptDto | null>(null);
   const [reportsIncludePlans, setReportsIncludePlans] = useState(false);
   const [settings, setSettings] = useState<SettingsDto | null>(null);
+  const [hydrating, setHydrating] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
   const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -239,6 +240,10 @@ export default function App() {
       .catch((err: unknown) => {
         if (!active) return;
         reportBackendFailure(err);
+      })
+      .finally(() => {
+        if (!active) return;
+        setHydrating(false);
       });
     return () => {
       active = false;
@@ -648,6 +653,7 @@ export default function App() {
         activeScreen={activeScreen}
         snapshot={snapshot}
         trayStatus={trayStatus}
+        hydrating={hydrating}
         backendUnavailable={backendUnavailable}
         globalError={globalError}
         isPreviewFallback={!isTauriRuntime()}

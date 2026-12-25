@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { parseIpcError } from "../components/format";
 import {
   privacyBackupLocal,
@@ -7,6 +7,13 @@ import {
   privacyRestoreLocal,
   privacySetRetention,
 } from "../ipc/client";
+import {
+  fallbackDocumentsFilePath,
+  isNativeFileDialogAvailable,
+  pickOpenFile,
+  pickSaveFile,
+  resolveDefaultDocumentsFile,
+} from "../ipc/fileDialog";
 import type {
   DeleteScopeDto,
   PrivacyOverviewDto,
@@ -33,6 +40,9 @@ const RETENTION_OPTIONS: Array<{ value: RetentionPolicy; label: string; hint: st
   },
 ];
 
+const BACKUP_DEFAULT_FILENAME = "second_sight_backup.db";
+const BACKUP_FILE_FILTERS = [{ name: "Backup SQLite", extensions: ["db", "sqlite", "bak"] }];
+
 type DeleteMode = "session" | "older_than_days" | "all_data";
 
 function formatStoredSessionLabel(session: StoredSessionSummaryDto): string {
@@ -53,7 +63,10 @@ export function PrivacyPage({
   const [loading, setLoading] = useState(true);
   const [localBusy, setLocalBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const [backupPath, setBackupPath] = useState("C:\\Temp\\second_sight_backup.db");
+  const [backupPath, setBackupPath] = useState(() =>
+    fallbackDocumentsFilePath(BACKUP_DEFAULT_FILENAME),
+  );
+  const userEditedBackupPathRef = useRef(false);
 
   // Modal de exclusão em cascata (AC17).
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -95,6 +108,63 @@ export function PrivacyPage({
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    void resolveDefaultDocumentsFile(BACKUP_DEFAULT_FILENAME).then((resolved) => {
+      if (!active || userEditedBackupPathRef.current) return;
+      setBackupPath(resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handlePickBackupSavePath = async () => {
+    if (!isNativeFileDialogAvailable()) {
+      setFeedback({
+        kind: "ok",
+        text: "Seletor nativo disponível no aplicativo desktop Tauri; no modo preview, edite o caminho diretamente.",
+      });
+      return;
+    }
+    try {
+      const selected = await pickSaveFile({
+        title: "Escolher arquivo de backup local",
+        defaultPath: backupPath.trim() || undefined,
+        filters: BACKUP_FILE_FILTERS,
+      });
+      if (selected) {
+        userEditedBackupPathRef.current = true;
+        setBackupPath(selected);
+      }
+    } catch (err) {
+      setFeedback({ kind: "error", text: parseIpcError(err) });
+    }
+  };
+
+  const handlePickRestoreOpenPath = async () => {
+    if (!isNativeFileDialogAvailable()) {
+      setFeedback({
+        kind: "ok",
+        text: "Seletor nativo disponível no aplicativo desktop Tauri; no modo preview, edite o caminho diretamente.",
+      });
+      return;
+    }
+    try {
+      const selected = await pickOpenFile({
+        title: "Selecionar arquivo de backup para restaurar",
+        defaultPath: backupPath.trim() || undefined,
+        filters: BACKUP_FILE_FILTERS,
+      });
+      if (selected) {
+        userEditedBackupPathRef.current = true;
+        setBackupPath(selected);
+      }
+    } catch (err) {
+      setFeedback({ kind: "error", text: parseIpcError(err) });
+    }
+  };
 
   const canRevoke =
     snapshot.state === "ACTIVE_METADATA" ||
@@ -346,20 +416,42 @@ export function PrivacyPage({
             são recusados.
           </p>
 
-          <label className="mt-4 block text-xs font-medium" style={{ color: "var(--text-2)" }}>
-            Caminho local do arquivo
-            <input
-              type="text"
-              value={backupPath}
-              onChange={(e) => setBackupPath(e.target.value)}
-              className="font-mono-tabular mt-1.5 w-full rounded-lg px-3 py-2 text-xs outline-none"
-              style={{
-                backgroundColor: "var(--bg-root)",
-                border: "1px solid var(--border-strong)",
-                color: "var(--text-1)",
-              }}
-            />
-          </label>
+          <div className="mt-4">
+            <label
+              htmlFor="backup-path-input"
+              className="block text-xs font-medium"
+              style={{ color: "var(--text-2)" }}
+            >
+              Caminho local do arquivo
+            </label>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 sm:flex-nowrap">
+              <input
+                id="backup-path-input"
+                type="text"
+                value={backupPath}
+                onChange={(e) => {
+                  userEditedBackupPathRef.current = true;
+                  setBackupPath(e.target.value);
+                }}
+                data-testid="backup-path-input"
+                className="font-mono-tabular min-w-0 flex-1 rounded-lg px-3 py-2 text-xs outline-none"
+                style={{
+                  backgroundColor: "var(--bg-root)",
+                  border: "1px solid var(--border-strong)",
+                  color: "var(--text-1)",
+                }}
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handlePickBackupSavePath()}
+                data-testid="backup-pick-file-btn"
+                className="btn-secondary shrink-0 rounded-lg px-3 py-2 text-xs"
+              >
+                Escolher arquivo…
+              </button>
+            </div>
+          </div>
 
           <div className="mt-4 flex flex-wrap gap-2.5">
             <button
@@ -471,16 +563,28 @@ export function PrivacyPage({
             <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--text-2)" }}>
               O arquivo abaixo será validado localmente antes de substituir os dados atuais:
             </p>
-            <p
-              className="font-mono-tabular mt-2 break-all rounded-lg px-3 py-2 text-[11.5px]"
-              style={{
-                backgroundColor: "var(--bg-root)",
-                border: "1px solid var(--border-strong)",
-                color: "var(--text-1)",
-              }}
-            >
-              {backupPath}
-            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2 sm:flex-nowrap">
+              <p
+                data-testid="restore-selected-path"
+                className="font-mono-tabular min-w-0 flex-1 break-all rounded-lg px-3 py-2 text-[11.5px]"
+                style={{
+                  backgroundColor: "var(--bg-root)",
+                  border: "1px solid var(--border-strong)",
+                  color: "var(--text-1)",
+                }}
+              >
+                {backupPath}
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handlePickRestoreOpenPath()}
+                data-testid="restore-pick-file-btn"
+                className="btn-secondary shrink-0 rounded-lg px-3 py-2 text-xs"
+              >
+                Escolher arquivo…
+              </button>
+            </div>
 
             <label
               className="mt-4 flex cursor-pointer items-start gap-2.5 text-xs"

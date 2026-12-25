@@ -29,6 +29,7 @@ interface AppShellProps {
   activeScreen: ScreenId;
   snapshot: SessionSnapshot;
   trayStatus: TrayStatusDto;
+  hydrating?: boolean;
   backendUnavailable: boolean;
   globalError: string | null;
   isPreviewFallback: boolean;
@@ -47,6 +48,7 @@ export function AppShell({
   activeScreen,
   snapshot,
   trayStatus,
+  hydrating = false,
   backendUnavailable,
   globalError,
   isPreviewFallback,
@@ -60,6 +62,7 @@ export function AppShell({
   onResetSafeOff,
   children,
 }: AppShellProps) {
+  const showHydrating = hydrating && !backendUnavailable;
   const meta = sessionStateMeta(snapshot.state);
   const indicatorHealthy = !backendUnavailable && trayStatus.indicator_healthy;
   const canPause = snapshot.state === "ACTIVE_METADATA";
@@ -121,6 +124,7 @@ export function AppShell({
           <StatusBadge
             state={snapshot.state}
             unknown={backendUnavailable}
+            loading={showHydrating}
             compact
             testId="topbar-state-badge"
           />
@@ -208,14 +212,22 @@ export function AppShell({
               </span>
               <span
                 className="font-mono-tabular text-xs font-semibold"
-                style={{ color: backendUnavailable ? "var(--danger)" : meta.textColor }}
+                style={{
+                  color: backendUnavailable
+                    ? "var(--danger)"
+                    : showHydrating
+                      ? "var(--text-3)"
+                      : meta.textColor,
+                }}
                 data-testid="sidebar-countdown"
               >
                 {backendUnavailable
                   ? "Indisponível"
-                  : canPause || canResume
-                    ? formatCountdown(trayStatus.remaining_seconds)
-                    : meta.shortLabel}
+                  : showHydrating
+                    ? "…"
+                    : canPause || canResume
+                      ? formatCountdown(trayStatus.remaining_seconds)
+                      : meta.shortLabel}
               </span>
             </div>
 
@@ -223,6 +235,7 @@ export function AppShell({
               <StatusBadge
                 state={snapshot.state}
                 unknown={backendUnavailable}
+                loading={showHydrating}
                 testId="sidebar-state-badge"
               />
             </div>
@@ -230,16 +243,30 @@ export function AppShell({
             <p className="mt-2 text-[11.5px] leading-snug" style={{ color: backendUnavailable ? "var(--danger)" : "var(--text-2)" }}>
               {backendUnavailable
                 ? "Estado desconhecido — Backend indisponível. Não é possível confirmar se há coleta ativa."
-                : meta.description}
+                : showHydrating
+                  ? "Carregando estado local…"
+                  : meta.description}
             </p>
 
             <div className="mt-2 flex items-center justify-between text-[11px]" style={{ color: "var(--text-3)" }}>
               <span>Indicador</span>
               <span
                 data-testid="sidebar-indicator-status"
-                style={{ color: indicatorHealthy ? "var(--ok)" : "var(--danger)" }}
+                style={{
+                  color: showHydrating
+                    ? "var(--text-3)"
+                    : indicatorHealthy
+                      ? "var(--ok)"
+                      : "var(--danger)",
+                }}
               >
-                {backendUnavailable ? "Indisponível" : indicatorHealthy ? "Saudável" : "Falha"}
+                {backendUnavailable
+                  ? "Indisponível"
+                  : showHydrating
+                    ? "Verificando…"
+                    : indicatorHealthy
+                      ? "Saudável"
+                      : "Falha"}
               </span>
             </div>
 
@@ -349,7 +376,32 @@ export function AppShell({
                 )}
               </div>
             )}
-            {children}
+            {showHydrating && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="startup-hydrating-banner"
+                className="mb-5 flex items-center gap-2.5 rounded-xl px-4 py-2.5 text-xs"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  border: "1px solid var(--border-strong)",
+                  color: "var(--text-2)",
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 animate-pulse rounded-full"
+                  style={{ backgroundColor: "var(--accent)" }}
+                />
+                <span>Carregando estado local…</span>
+              </div>
+            )}
+            <div
+              aria-busy={showHydrating || undefined}
+              className={showHydrating ? "opacity-65 transition-opacity" : "transition-opacity"}
+            >
+              {children}
+            </div>
           </div>
         </main>
       </div>
