@@ -70,7 +70,7 @@ export function ShortcutsPage({
     <div className="space-y-6">
       <div>
         <p className="font-mono-tabular text-[11px] uppercase tracking-wider" style={{ color: "var(--text-3)" }}>
-          Tela 07 · AC13
+          Catálogo de atalhos
         </p>
         <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
           Atalhos

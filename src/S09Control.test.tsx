@@ -33,7 +33,7 @@ describe("Second Sight S09 — Telas 10-11, Privacidade, Ajustes e Doctor", () =
     // Valida rótulo e padrão recomendado de retenção (P2 / Obs 8: 30 dias)
     const days30Radio = screen.getByRole("radio", { name: /30 dias/i });
     expect(days30Radio.textContent).toContain(
-      "Padrão recomendado — ADR-002; intervalos brutos expiram em 7 dias",
+      "Padrão recomendado — intervalos brutos expiram em 7 dias",
     );
     expect(days30Radio.getAttribute("aria-checked")).toBe("true");
 

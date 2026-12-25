@@ -138,6 +138,7 @@ export default function App() {
   const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const errorFromBackendRef = useRef(false);
+  const userNavigatedRef = useRef(false);
 
   const reportBackendFailure = useCallback((err: unknown) => {
     setBackendUnavailable(true);
@@ -169,11 +170,13 @@ export default function App() {
   }, []);
 
   const handleNavigate = useCallback((screen: ScreenId) => {
+    userNavigatedRef.current = true;
     setReportsIncludePlans(false);
     setActiveScreen(screen);
   }, []);
 
   const handleOpenPlansExport = useCallback(() => {
+    userNavigatedRef.current = true;
     setReportsIncludePlans(true);
     setActiveExportPreview(null);
     setActiveExportReceipt(null);
@@ -230,6 +233,12 @@ export default function App() {
         setPlans(nextPlans);
         setSettings(nextSettings);
         setSelectedOpportunityId((prev) => prev ?? nextOpps[0]?.id ?? null);
+        if (
+          !userNavigatedRef.current &&
+          (nextSnap.state !== "OFF" || nextSummary.total_ms > 0 || nextOpps.length > 0)
+        ) {
+          setActiveScreen("dashboard");
+        }
         clearBackendFailure();
         return reportsGetWeeklyKpis(nextOpps.map((o) => o.id));
       })
@@ -426,14 +435,16 @@ export default function App() {
       taskId: string;
       voluntaryDescription: string;
       safeTemplateId: string;
-    }) => {
+    }): Promise<boolean> => {
       setBusyAction(true);
       dismissError();
       try {
         const created = await plansDraft(args);
         setPlans((prev) => [created, ...prev]);
+        return true;
       } catch (err) {
         reportActionError(err);
+        return false;
       } finally {
         setBusyAction(false);
       }
@@ -442,14 +453,16 @@ export default function App() {
   );
 
   const handleDiscardPlan = useCallback(
-    async (planId: string) => {
+    async (planId: string): Promise<boolean> => {
       setBusyAction(true);
       dismissError();
       try {
         await plansDiscard(planId);
         setPlans((prev) => prev.filter((p) => p.id !== planId));
+        return true;
       } catch (err) {
         reportActionError(err);
+        return false;
       } finally {
         setBusyAction(false);
       }
@@ -717,6 +730,7 @@ export default function App() {
             busyAction={busyAction}
             onSelectOpportunity={setSelectedOpportunityId}
             onOpenReview={(id) => {
+              userNavigatedRef.current = true;
               setSelectedOpportunityId(id);
               setActiveScreen("review");
             }}
@@ -751,6 +765,8 @@ export default function App() {
         {activeScreen === "automations" && (
           <AutomationsPage
             plans={plans}
+            opportunities={opportunities}
+            selectedOpportunityId={selectedOpportunityId}
             busyAction={busyAction}
             onDraftPlan={handleDraftPlan}
             onDiscardPlan={handleDiscardPlan}

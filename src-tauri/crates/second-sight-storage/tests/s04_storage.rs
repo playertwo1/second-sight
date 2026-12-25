@@ -22,7 +22,8 @@ use second_sight_core::{
 };
 use second_sight_storage::{
     apply_user_only_acl, current_utc_iso, epoch_secs_to_utc_iso, parse_utc_iso_to_epoch_secs,
-    SessionIntervalizer, Storage, StoredSession, DELETION_LIMITATIONS_NOTICE, DOMAIN_TABLES,
+    SessionIntervalizer, Storage, StoredSession, CURRENT_SCHEMA_VERSION,
+    DELETION_LIMITATIONS_NOTICE, DOMAIN_TABLES, INITIAL_SCHEMA_SQL,
 };
 use synthetic_fixture::apps::blocked_apps;
 use synthetic_fixture::canaries::ALL_CANARIES;
@@ -145,11 +146,11 @@ fn migrations_create_exact_18_domain_tables_and_reopen_idempotently() {
         "o banco deve conter exatamente as 18 tabelas normativas da §9"
     );
 
-    // Verifica que apenas a migração v1 está aplicada (sem duplicar na reabertura).
+    // Verifica que todas as migrações até a versão atual estão aplicadas (sem duplicar na reabertura).
     let mig_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
         .expect("contar migrações");
-    assert_eq!(mig_count, 1);
+    assert_eq!(mig_count, CURRENT_SCHEMA_VERSION);
 
     // Verifica ausência de nomes proibidos em tabelas e colunas (exceto docs_url curado em shortcuts).
     let forbidden = [
@@ -1474,16 +1475,35 @@ fn apply_user_only_acl_sets_protected_dacl_for_sy_and_current_user_only() {
         aces.iter().any(|ace| ace.ends_with(";;;SY")),
         "faltou ACE SY: {sddl}"
     );
-    let user_suffix = format!(";;;{user_sid}");
-    // Em Windows (ex.: runneradmin no GitHub Actions), o SID do Administrador Local
-    // embutido (RID -500) é canonicalizado pelo SDDL como o alias bem conhecido `LA`.
-    let is_builtin_local_admin = user_sid.ends_with("-500");
     assert!(
-        aces.iter().any(|ace| {
-            ace.ends_with(&user_suffix) || (is_builtin_local_admin && *ace == "A;OICI;FA;;;LA")
-        }),
+        aces.iter()
+            .any(|ace| ace_matches_current_user(ace, &user_sid)),
         "faltou ACE do usuário corrente ({user_sid}): {sddl}"
     );
+}
+
+fn ace_matches_current_user(ace: &str, user_sid: &str) -> bool {
+    let user_suffix = format!(";;;{user_sid}");
+    ace.ends_with(&user_suffix) || (user_sid.ends_with("-500") && ace.ends_with(";;;LA"))
+}
+
+#[test]
+fn ace_matches_current_user_accepts_la_alias_only_for_rid_500() {
+    let admin_sid = "S-1-5-21-1326781838-1725453237-3268527573-500";
+    let regular_sid = "S-1-5-21-1326781838-1725453237-3268527573-1001";
+
+    assert!(ace_matches_current_user("A;OICI;FA;;;LA", admin_sid));
+    assert!(ace_matches_current_user(
+        &format!("A;OICI;FA;;;{admin_sid}"),
+        admin_sid
+    ));
+    assert!(!ace_matches_current_user("A;OICI;FA;;;SY", admin_sid));
+
+    assert!(ace_matches_current_user(
+        &format!("A;OICI;FA;;;{regular_sid}"),
+        regular_sid
+    ));
+    assert!(!ace_matches_current_user("A;OICI;FA;;;LA", regular_sid));
 }
 
 // -----------------------------------------------------------------------------
@@ -1996,4 +2016,315 @@ fn r2_delete_unused_app_preserves_other_app_opportunities_and_notes() {
         assert_eq!(ev_cnt, 2);
         assert_eq!(fb_cnt, 2);
     }
+}
+
+#[test]
+fn migration_v2_upgrades_existing_v1_database_idempotently() {
+    let guard = TempDirGuard(temp_dir("v1-upgrade"));
+    let db_path = guard.0.join("second_sight.db");
+
+    // Cria um banco v1 legado manualmente (apenas 0001_initial_schema.sql).
+    {
+        let raw = Connection::open(&db_path).expect("criar banco v1");
+        raw.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 version    INTEGER PRIMARY KEY,
+                 applied_at TEXT NOT NULL
+             );",
+        )
+        .expect("criar schema_migrations");
+        raw.execute_batch(INITIAL_SCHEMA_SQL).expect("aplicar v1");
+        raw.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("registrar v1");
+    }
+
+    // Abrir via Storage::open deve aplicar v2 automaticamente e passar nas verificações.
+    {
+        let storage = Storage::open(&db_path).expect("abrir e migrar v1 -> v2");
+        assert!(storage.integrity_check().expect("integrity check"));
+    }
+
+    // Reabertura deve ser idempotente.
+    {
+        let _storage = Storage::open(&db_path).expect("reabrir banco migrado");
+    }
+
+    let raw = Connection::open(&db_path).expect("abrir conexão crua");
+    let versions: Vec<i64> = {
+        let mut stmt = raw
+            .prepare("SELECT version FROM schema_migrations ORDER BY version ASC")
+            .expect("prepare");
+        stmt.query_map([], |r| r.get(0))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect()
+    };
+    assert_eq!(versions, vec![1, 2]);
+
+    let has_index: bool = raw
+        .query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM sqlite_master
+                 WHERE type = 'index' AND name = 'idx_activity_session_start_end'
+             )",
+            [],
+            |r| r.get(0),
+        )
+        .expect("verificar índice composto");
+    assert!(
+        has_index,
+        "migração v2 deve criar o índice idx_activity_session_start_end"
+    );
+}
+
+#[test]
+fn overlap_triggers_enforce_boundaries_on_insert_and_update() {
+    let guard = TempDirGuard(temp_dir("overlap-boundaries"));
+    let db_path = guard.0.join("second_sight.db");
+    let storage = Storage::open(&db_path).expect("abrir banco");
+
+    let editor = make_profile("editor.exe", "Editor");
+    storage.upsert_app_profile(&editor).expect("upsert editor");
+    let consent = make_consent(&[editor.id]);
+    storage
+        .insert_consent_record(&consent)
+        .expect("insert consent");
+
+    let session_a = make_session(consent.id, current_utc_iso());
+    let session_b = make_session(consent.id, current_utc_iso());
+    storage
+        .create_session(&session_a)
+        .expect("create session_a");
+    storage
+        .create_session(&session_b)
+        .expect("create session_b");
+
+    let iv_1 = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_a.id,
+        app_id: Some(editor.id),
+        start_ms: 100,
+        end_ms: 200,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    let iv_2 = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_a.id,
+        app_id: Some(editor.id),
+        start_ms: 300,
+        end_ms: 400,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    storage
+        .insert_intervals(&[iv_1.clone(), iv_2.clone()])
+        .expect("inserir intervalos base");
+
+    let raw = Connection::open(&db_path).expect("conexão crua");
+    let sid_a = session_a.id.as_hyphenated().to_string();
+    let sid_b = session_b.id.as_hyphenated().to_string();
+    let app_id = editor.id.as_hyphenated();
+
+    let assert_overlapping_insert = |start_ms: i64, end_ms: i64, label: &str| {
+        let err = raw
+            .execute(
+                "INSERT INTO activity_intervals (id, session_id, app_id, start_ms, end_ms, state, quality)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'active', 'observed')",
+                rusqlite::params![
+                    Uuid::new_v4().as_hyphenated().to_string(),
+                    &sid_a,
+                    &app_id,
+                    start_ms,
+                    end_ms,
+                ],
+            )
+            .expect_err(&format!("insert sobreposto deve falhar: {label}"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("overlapping_interval"),
+            "esperado 'overlapping_interval' em {label}, obtido: {msg}"
+        );
+    };
+
+    // Casos de sobreposição em INSERT: leading, trailing, interior, enclosing, duplicata e bordas de lacuna.
+    assert_overlapping_insert(50, 150, "leading");
+    assert_overlapping_insert(150, 250, "trailing");
+    assert_overlapping_insert(120, 180, "interior");
+    assert_overlapping_insert(50, 250, "enclosing");
+    assert_overlapping_insert(100, 200, "exact duplicate");
+    assert_overlapping_insert(199, 300, "gap boundary -1ms left");
+    assert_overlapping_insert(200, 301, "gap boundary +1ms right");
+    assert_overlapping_insert(50, 450, "spanning multiple intervals");
+
+    // Mesma faixa em outra sessão deve ser permitida.
+    let iv_other_session = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_b.id,
+        app_id: Some(editor.id),
+        start_ms: 100,
+        end_ms: 200,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    storage
+        .insert_intervals(&[iv_other_session])
+        .expect("mesma faixa em outra sessão deve ser aceita");
+
+    // Casos limítrofes não sobrepostos em INSERT: antes, lacuna exata e depois.
+    let iv_before = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_a.id,
+        app_id: Some(editor.id),
+        start_ms: 0,
+        end_ms: 100,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    let iv_gap = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_a.id,
+        app_id: Some(editor.id),
+        start_ms: 200,
+        end_ms: 300,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    let iv_after = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_a.id,
+        app_id: Some(editor.id),
+        start_ms: 400,
+        end_ms: 500,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    storage
+        .insert_intervals(&[iv_before, iv_gap.clone(), iv_after])
+        .expect("bordas adjacentes sem sobreposição devem ser aceitas");
+
+    let listed = storage.list_intervals(session_a.id).expect("list");
+    let ranges: Vec<(u64, u64)> = listed.iter().map(|iv| (iv.start_ms, iv.end_ms)).collect();
+    assert_eq!(
+        ranges,
+        vec![(0, 100), (100, 200), (200, 300), (300, 400), (400, 500)]
+    );
+
+    // Casos de UPDATE: encolher e expandir o próprio intervalo sem conflitar consigo mesmo (id <> NEW.id).
+    let gap_id = iv_gap.id.as_hyphenated().to_string();
+    raw.execute(
+        "UPDATE activity_intervals SET start_ms = 220, end_ms = 280 WHERE id = ?1",
+        [&gap_id],
+    )
+    .expect("encolher próprio intervalo deve ser permitido");
+    raw.execute(
+        "UPDATE activity_intervals SET start_ms = 200, end_ms = 300 WHERE id = ?1",
+        [&gap_id],
+    )
+    .expect("expandir próprio intervalo até as bordas livres deve ser permitido");
+
+    let assert_overlapping_update = |target_sid: &str, start_ms: i64, end_ms: i64, label: &str| {
+        let err = raw
+            .execute(
+                "UPDATE activity_intervals SET session_id = ?1, start_ms = ?2, end_ms = ?3 WHERE id = ?4",
+                rusqlite::params![target_sid, start_ms, end_ms, &gap_id],
+            )
+            .expect_err(&format!("update sobreposto deve falhar: {label}"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("overlapping_interval"),
+            "esperado 'overlapping_interval' em update ({label}), obtido: {msg}"
+        );
+    };
+
+    assert_overlapping_update(&sid_a, 199, 250, "leading overlap into iv_1");
+    assert_overlapping_update(&sid_a, 250, 301, "trailing overlap into iv_2");
+    assert_overlapping_update(&sid_a, 120, 180, "interior overlap inside iv_1");
+    assert_overlapping_update(&sid_a, 50, 450, "enclosing multiple intervals");
+    assert_overlapping_update(&sid_b, 150, 250, "cross-session overlap into session_b");
+
+    // Mover o intervalo para faixa livre em session_b deve funcionar.
+    raw.execute(
+        "UPDATE activity_intervals SET session_id = ?1, start_ms = 200, end_ms = 300 WHERE id = ?2",
+        rusqlite::params![&sid_b, &gap_id],
+    )
+    .expect("mover para faixa livre em outra sessão deve ser permitido");
+}
+
+#[test]
+fn activity_intervals_queries_use_composite_index_without_temp_btree() {
+    let guard = TempDirGuard(temp_dir("query-plan"));
+    let db_path = guard.0.join("second_sight.db");
+    let _storage = Storage::open(&db_path).expect("abrir banco");
+
+    let raw = Connection::open(&db_path).expect("conexão crua");
+
+    let explain = |sql: &str| -> Vec<String> {
+        let mut stmt = raw
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepare explain");
+        stmt.query_map([], |r| r.get::<_, String>(3))
+            .expect("query explain")
+            .map(|r| r.expect("row"))
+            .collect()
+    };
+
+    // 1. Storage::list_intervals não deve usar TEMP B-TREE para ORDER BY.
+    let list_plan = explain(
+        "SELECT id, session_id, app_id, start_ms, end_ms, state, quality
+         FROM activity_intervals
+         WHERE session_id = 's1'
+         ORDER BY start_ms ASC",
+    );
+    let list_joined = list_plan.join(" | ");
+    assert!(
+        list_joined.contains("idx_activity_session_start_end"),
+        "list_intervals deve usar idx_activity_session_start_end, plano: {list_joined}"
+    );
+    assert!(
+        !list_joined.to_ascii_uppercase().contains("TEMP B-TREE"),
+        "list_intervals não deve usar TEMP B-TREE, plano: {list_joined}"
+    );
+
+    // 2. Subquery do trigger de INSERT deve usar COVERING INDEX sem TEMP B-TREE.
+    let insert_trigger_plan = explain(
+        "SELECT end_ms
+         FROM activity_intervals
+         WHERE session_id = 's1'
+           AND start_ms < 200
+         ORDER BY start_ms DESC
+         LIMIT 1",
+    );
+    let insert_joined = insert_trigger_plan.join(" | ");
+    assert!(
+        insert_joined.contains("COVERING INDEX idx_activity_session_start_end"),
+        "trigger de INSERT deve usar COVERING INDEX idx_activity_session_start_end, plano: {insert_joined}"
+    );
+    assert!(
+        !insert_joined.to_ascii_uppercase().contains("TEMP B-TREE"),
+        "trigger de INSERT não deve usar TEMP B-TREE, plano: {insert_joined}"
+    );
+
+    // 3. Subquery do trigger de UPDATE deve usar idx_activity_session_start_end sem TEMP B-TREE.
+    let update_trigger_plan = explain(
+        "SELECT end_ms
+         FROM activity_intervals
+         WHERE session_id = 's1'
+           AND id <> 'iv-1'
+           AND start_ms < 200
+         ORDER BY start_ms DESC
+         LIMIT 1",
+    );
+    let update_joined = update_trigger_plan.join(" | ");
+    assert!(
+        update_joined.contains("idx_activity_session_start_end"),
+        "trigger de UPDATE deve usar idx_activity_session_start_end, plano: {update_joined}"
+    );
+    assert!(
+        !update_joined.to_ascii_uppercase().contains("TEMP B-TREE"),
+        "trigger de UPDATE não deve usar TEMP B-TREE, plano: {update_joined}"
+    );
 }

@@ -54,8 +54,8 @@ describe("Second Sight S07 — Telas 01-04 e Fluxo IPC", () => {
       expect(screen.getByRole("button", { name: "Solicitar preview de consentimento" })).toBeTruthy();
     });
 
-    // Categorias bloqueadas rígidas (AC28) visíveis e travadas.
-    expect(screen.getByText("Categorias com bloqueio rígido (AC28)")).toBeTruthy();
+    // Categorias bloqueadas rígidas visíveis e travadas.
+    expect(screen.getByText("Categorias com bloqueio rígido")).toBeTruthy();
     expect(screen.getByText("Navegadores")).toBeTruthy();
     expect(screen.getByText("Gerenciadores de senha")).toBeTruthy();
     expect(screen.getByText("Bancos e finanças")).toBeTruthy();
@@ -350,5 +350,44 @@ describe("Second Sight S07 — Telas 01-04 e Fluxo IPC", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Busca rápida de navegação e ações" })).toBeNull();
     });
+  });
+
+  it("exibe cabeçalho Navegação na sidebar e omite a seção vazia Próximas fatias", () => {
+    render(<App />);
+    const sidebar = screen.getByRole("complementary", { name: "Navegação principal" });
+    expect(within(sidebar).getByText("Navegação")).toBeTruthy();
+    expect(within(sidebar).queryByText(/Onda 2/i)).toBeNull();
+    expect(within(sidebar).queryByText("Próximas fatias")).toBeNull();
+    expect(within(sidebar).queryByRole("list", { name: "Telas planejadas" })).toBeNull();
+  });
+
+  it("roteia automaticamente usuário recorrente com dados salvos para Visão geral (dashboard)", async () => {
+    setIpcTransport(createMockIpcTransport({ preloadFixture: true }));
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Ritmo da sessão")).toBeTruthy();
+      expect(screen.getByText("Ritmo de atividade autorizada")).toBeTruthy();
+    });
+  });
+
+  it("roteia automaticamente sessão em estado não-OFF para Visão geral sem sobrescrever navegação manual", async () => {
+    setIpcTransport(createMockIpcTransport({ initialState: "SAFE_OFF" }));
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Ritmo da sessão")).toBeTruthy();
+    });
+
+    cleanup();
+
+    setIpcTransport(createMockIpcTransport({ preloadFixture: true }));
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /07\s*Atalhos/i }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Buscar atalhos")).toBeTruthy();
+    });
+    expect(screen.queryByText("Ritmo da sessão")).toBeNull();
   });
 });
