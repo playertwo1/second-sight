@@ -1475,14 +1475,35 @@ fn apply_user_only_acl_sets_protected_dacl_for_sy_and_current_user_only() {
         aces.iter().any(|ace| ace.ends_with(";;;SY")),
         "faltou ACE SY: {sddl}"
     );
-    let user_suffix = format!(";;;{user_sid}");
-    let is_builtin_local_admin = user_sid.ends_with("-500");
     assert!(
-        aces.iter().any(|ace| {
-            ace.ends_with(&user_suffix) || (is_builtin_local_admin && ace.ends_with(";;;LA"))
-        }),
+        aces.iter()
+            .any(|ace| ace_matches_current_user(ace, &user_sid)),
         "faltou ACE do usuário corrente ({user_sid}): {sddl}"
     );
+}
+
+fn ace_matches_current_user(ace: &str, user_sid: &str) -> bool {
+    let user_suffix = format!(";;;{user_sid}");
+    ace.ends_with(&user_suffix) || (user_sid.ends_with("-500") && ace.ends_with(";;;LA"))
+}
+
+#[test]
+fn ace_matches_current_user_accepts_la_alias_only_for_rid_500() {
+    let admin_sid = "S-1-5-21-1326781838-1725453237-3268527573-500";
+    let regular_sid = "S-1-5-21-1326781838-1725453237-3268527573-1001";
+
+    assert!(ace_matches_current_user("A;OICI;FA;;;LA", admin_sid));
+    assert!(ace_matches_current_user(
+        &format!("A;OICI;FA;;;{admin_sid}"),
+        admin_sid
+    ));
+    assert!(!ace_matches_current_user("A;OICI;FA;;;SY", admin_sid));
+
+    assert!(ace_matches_current_user(
+        &format!("A;OICI;FA;;;{regular_sid}"),
+        regular_sid
+    ));
+    assert!(!ace_matches_current_user("A;OICI;FA;;;LA", regular_sid));
 }
 
 // -----------------------------------------------------------------------------
