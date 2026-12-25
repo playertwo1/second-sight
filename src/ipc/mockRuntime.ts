@@ -7,15 +7,25 @@ import {
 import type {
   AllowedDurationMinutes,
   AppBreakdownDto,
+  BackupResultDto,
   ConsentMode,
   ConsentPreview,
   DashboardSummaryDto,
+  DeleteReport,
+  DeleteResultDto,
+  DeleteScopeDto,
+  DoctorReport,
   DomainErrorDto,
   IntervalDto,
   IpcTransport,
+  PrivacyAuditDto,
+  PrivacyOverviewDto,
+  RetentionPolicy,
   RhythmBucketDto,
   SessionSnapshot,
   SessionState,
+  SettingsDto,
+  SettingsUpdateDto,
   StopReason,
   TrayStatusDto,
 } from "./types";
@@ -47,6 +57,33 @@ function toDurationVariant(raw: unknown): AllowedDurationMinutes {
 
 const FIXTURE_SESSION_ID = "00000000-0000-4000-8000-0000000000d0";
 const POLICY_VERSION = "policy-v1";
+const MOCK_DELETION_NOTICE =
+  "A exclusão transacional com secure_delete, wal_checkpoint(TRUNCATE) e VACUUM remove resíduos lógicos do banco SQLite/WAL, mas não garante irrecuperabilidade forense em mídia SSD nem altera backups externos antigos.";
+
+function validateMockBackupPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 260) {
+    throw domainError("INVALID_INPUT", "Caminho local de backup inválido.");
+  }
+  if (trimmed.startsWith("\\\\") || trimmed.startsWith("//")) {
+    throw domainError("DENIED_SCOPE", "Caminhos de rede (UNC) não são permitidos para backup local.");
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] === ":") {
+      const isDrive = i === 1 && /^[a-zA-Z]$/.test(trimmed[0]);
+      if (!isDrive) {
+        throw domainError("DENIED_SCOPE", "Fluxo alternativo de dados (ADS) não é permitido.");
+      }
+    }
+  }
+  if (trimmed.includes("..")) {
+    throw domainError("DENIED_SCOPE", "Segmentos '..' não são permitidos no caminho de backup.");
+  }
+  if (!/\.(db|sqlite|bak)$/i.test(trimmed)) {
+    throw domainError("INVALID_INPUT", "O arquivo de backup deve usar extensão .db, .sqlite ou .bak.");
+  }
+  return trimmed;
+}
 
 function deterministicHexHash(input: string): string {
   let h1 = 0x811c9dc5;
@@ -230,6 +267,31 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
   };
   let pendingPreview: ConsentPreview | null = null;
   let intervals: IntervalDto[] = options.preloadFixture ? buildFixtureIntervals() : [];
+  let retentionPolicy: RetentionPolicy = "days7";
+  let settings: SettingsDto = {
+    cpu_limit_pct: 5,
+    pause_on_battery_saver: true,
+    silent_alerts: true,
+    reduced_motion: false,
+    high_contrast: false,
+    retention_policy: retentionPolicy,
+    integrations: {
+      lumen: false,
+      segundamente: false,
+      command: false,
+    },
+  };
+  const privacyAudit: PrivacyAuditDto[] = [];
+
+  const pushAudit = (action: string, result = "ok") => {
+    privacyAudit.unshift({
+      id: generateUuidV4(),
+      action,
+      result,
+      timestamp: new Date().toISOString(),
+      policy_version: POLICY_VERSION,
+    });
+  };
 
   const getTrayStatus = (): TrayStatusDto => {
     const now = Date.now();
@@ -389,6 +451,174 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
         case "activity_load_fixture_demo":
           intervals = buildFixtureIntervals();
           return summarize(intervals, snapshot.state, "fixture_demo") as T;
+
+        case "privacy_get_overview": {
+          const overview: PrivacyOverviewDto = {
+            visual_bytes: 0,
+            captured_frames: 0,
+            network_requests: 0,
+            retention_policy: retentionPolicy,
+            sessions_count: intervals.length > 0 ? 1 : 0,
+            intervals_count: intervals.length,
+            aggregates_count: intervals.length > 0 ? 5 : 0,
+            opportunities_count: 0,
+            privacy_audit: [...privacyAudit],
+            deletion_limitations_notice: MOCK_DELETION_NOTICE,
+          };
+          return overview as T;
+        }
+
+        case "privacy_set_retention": {
+          const next = (args.retention as RetentionPolicy) ?? "days7";
+          retentionPolicy = next;
+          settings = { ...settings, retention_policy: next };
+          pushAudit("retention_updated");
+          const report: DeleteReport = {
+            scope: { older_than_days: { days: next === "days1" ? 1 : next === "days7" ? 7 : next === "days30" ? 30 : 0 } },
+            deleted_sessions: 0,
+            deleted_intervals: 0,
+            deleted_aggregates: 0,
+            deleted_opportunities: 0,
+            wal_checkpointed: true,
+            completed_at: new Date().toISOString(),
+          };
+          return report as T;
+        }
+
+        case "privacy_delete_data": {
+          const confirmed = Boolean(args.confirmed);
+          if (!confirmed) {
+            throw domainError("CANCELED", "Exclusão cancelada: confirmação explícita obrigatória.");
+          }
+          const scope = (args.scope as DeleteScopeDto) ?? { kind: "all_data" };
+          const deletedIntervals = intervals.length;
+          const deletedAggregates = intervals.length > 0 ? 5 : 0;
+          const deletedSessions = intervals.length > 0 ? 1 : 0;
+          intervals = [];
+          pushAudit("privacy_delete");
+          const result: DeleteResultDto = {
+            report: {
+              scope,
+              deleted_sessions: deletedSessions,
+              deleted_intervals: deletedIntervals,
+              deleted_aggregates: deletedAggregates,
+              deleted_opportunities: 0,
+              wal_checkpointed: true,
+              completed_at: new Date().toISOString(),
+            },
+            notice: MOCK_DELETION_NOTICE,
+          };
+          return result as T;
+        }
+
+        case "privacy_backup_local": {
+          validateMockBackupPath(String(args.path ?? ""));
+          pushAudit("backup_created");
+          const res: BackupResultDto = {
+            ok: true,
+            message: "Backup local criado e verificado com integridade.",
+          };
+          return res as T;
+        }
+
+        case "privacy_restore_local": {
+          validateMockBackupPath(String(args.path ?? ""));
+          pushAudit("backup_restored");
+          const res: BackupResultDto = {
+            ok: true,
+            message: "Backup local validado e restaurado com sucesso.",
+          };
+          return res as T;
+        }
+
+        case "health_doctor": {
+          const healthy = snapshot.state !== "SAFE_OFF";
+          const report: DoctorReport = {
+            schema_version: 1,
+            policy_version: POLICY_VERSION,
+            all_ok: healthy,
+            checks: [
+              {
+                key: "windows_11",
+                ok: true,
+                detail: "Plataforma Windows compatível detectada (sem exposição de hostname ou usuário).",
+              },
+              {
+                key: "user_mode_non_admin",
+                ok: true,
+                detail: "Execução em modo usuário sem elevação nem serviço administrativo.",
+              },
+              {
+                key: "sqlite_wal_integrity",
+                ok: true,
+                detail: "SQLite WAL, ACL local e integrity_check aprovados.",
+              },
+              {
+                key: "policy_engine",
+                ok: healthy,
+                detail: healthy
+                  ? `PolicyEngine íntegro na versão ${POLICY_VERSION} (default-deny ativo).`
+                  : "PolicyEngine em SAFE_OFF: verifique o indicador e o listener antes de reiniciar.",
+              },
+              {
+                key: "network_zero",
+                ok: true,
+                detail: "0 sockets abertos, 0 portas HTTP locais e 0 conexões externas.",
+              },
+              {
+                key: "tray_and_listener",
+                ok: healthy,
+                detail: healthy
+                  ? "Indicador da bandeja e listener de sessão/energia saudáveis."
+                  : "Indicador ou listener de eventos do sistema indisponível (fail-closed ativo).",
+              },
+              {
+                key: "visual_spike_disabled",
+                ok: true,
+                detail: "Feature second-sight-visual-spike desligada por padrão (ADR-004).",
+              },
+            ],
+          };
+          return report as T;
+        }
+
+        case "settings_get":
+          return {
+            ...settings,
+            retention_policy: retentionPolicy,
+            integrations: { lumen: false, segundamente: false, command: false },
+          } as T;
+
+        case "settings_update": {
+          const patch = (args.patch as SettingsUpdateDto) ?? {};
+          if (patch.enable_lumen || patch.enable_segundamente || patch.enable_command) {
+            throw domainError("DENIED_SCOPE", "Integrações externas permanecem desativadas no MVP.");
+          }
+          if (patch.cpu_limit_pct !== undefined) {
+            if (patch.cpu_limit_pct < 1 || patch.cpu_limit_pct > 20) {
+              throw domainError("INVALID_INPUT", "Limite de CPU deve estar entre 1% e 20%.");
+            }
+            settings = { ...settings, cpu_limit_pct: patch.cpu_limit_pct };
+          }
+          if (patch.pause_on_battery_saver !== undefined) {
+            settings = { ...settings, pause_on_battery_saver: patch.pause_on_battery_saver };
+          }
+          if (patch.silent_alerts !== undefined) {
+            settings = { ...settings, silent_alerts: patch.silent_alerts };
+          }
+          if (patch.reduced_motion !== undefined) {
+            settings = { ...settings, reduced_motion: patch.reduced_motion };
+          }
+          if (patch.high_contrast !== undefined) {
+            settings = { ...settings, high_contrast: patch.high_contrast };
+          }
+          pushAudit("settings_updated");
+          return {
+            ...settings,
+            retention_policy: retentionPolicy,
+            integrations: { lumen: false, segundamente: false, command: false },
+          } as T;
+        }
 
         default:
           throw domainError("UNSUPPORTED", `Comando IPC não suportado: ${command}`);

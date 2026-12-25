@@ -41,7 +41,15 @@ export type ErrorCode =
   | "INVALID_INPUT"
   | "CANCELED";
 
-export type ScreenId = "onboarding" | "dashboard" | "session" | "activity";
+export type ScreenId =
+  | "onboarding"
+  | "dashboard"
+  | "session"
+  | "activity"
+  | "privacy"
+  | "settings";
+
+export type RetentionPolicy = "end_of_session" | "days1" | "days7" | "days30";
 
 export interface SessionSnapshot {
   schema_version: number;
@@ -153,4 +161,90 @@ export interface SessionStopArgs {
 
 export interface IpcTransport {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+}
+
+export interface PrivacyAuditDto {
+  id: string;
+  action: string;
+  result: string;
+  timestamp: string;
+  policy_version: string;
+}
+
+export interface PrivacyOverviewDto {
+  visual_bytes: number;
+  captured_frames: number;
+  network_requests: number;
+  retention_policy: RetentionPolicy;
+  sessions_count: number;
+  intervals_count: number;
+  aggregates_count: number;
+  opportunities_count: number;
+  privacy_audit: PrivacyAuditDto[];
+  deletion_limitations_notice: string;
+}
+
+export type DeleteScopeDto =
+  | { kind: "session"; session_id: string }
+  | { kind: "older_than_days"; days: number }
+  | { kind: "all_data" };
+
+export interface DeleteReport {
+  scope: unknown;
+  deleted_sessions: number;
+  deleted_intervals: number;
+  deleted_aggregates: number;
+  deleted_opportunities: number;
+  wal_checkpointed: boolean;
+  completed_at: string;
+}
+
+export interface DeleteResultDto {
+  report: DeleteReport;
+  notice: string;
+}
+
+export interface BackupResultDto {
+  ok: boolean;
+  message: string;
+}
+
+export interface DoctorCheck {
+  key: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface DoctorReport {
+  schema_version: number;
+  policy_version: string;
+  all_ok: boolean;
+  checks: DoctorCheck[];
+}
+
+export interface IntegrationsLockedDto {
+  lumen: boolean;
+  segundamente: boolean;
+  command: boolean;
+}
+
+export interface SettingsDto {
+  cpu_limit_pct: number;
+  pause_on_battery_saver: boolean;
+  silent_alerts: boolean;
+  reduced_motion: boolean;
+  high_contrast: boolean;
+  retention_policy: RetentionPolicy;
+  integrations: IntegrationsLockedDto;
+}
+
+export interface SettingsUpdateDto {
+  cpu_limit_pct?: number;
+  pause_on_battery_saver?: boolean;
+  silent_alerts?: boolean;
+  reduced_motion?: boolean;
+  high_contrast?: boolean;
+  enable_lumen?: boolean;
+  enable_segundamente?: boolean;
+  enable_command?: boolean;
 }

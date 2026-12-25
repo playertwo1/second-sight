@@ -14,6 +14,8 @@ const ACTIVE_NAV_ITEMS: NavItem[] = [
   { id: "dashboard", code: "02", label: "Visão geral" },
   { id: "session", code: "03", label: "Nova sessão" },
   { id: "activity", code: "04", label: "Atividade" },
+  { id: "privacy", code: "10", label: "Privacidade" },
+  { id: "settings", code: "11", label: "Ajustes" },
 ];
 
 const UPCOMING_NAV_ITEMS: Array<{ code: string; label: string; milestone: string }> = [
@@ -22,8 +24,6 @@ const UPCOMING_NAV_ITEMS: Array<{ code: string; label: string; milestone: string
   { code: "07", label: "Atalhos", milestone: "S08" },
   { code: "08", label: "Automações", milestone: "S08" },
   { code: "09", label: "Relatórios", milestone: "S08" },
-  { code: "10", label: "Privacidade", milestone: "S09" },
-  { code: "11", label: "Ajustes", milestone: "S09" },
 ];
 
 interface AppShellProps {

@@ -2,15 +2,24 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { durationMinutesValue } from "../components/format";
 import { createMockIpcTransport } from "./mockRuntime";
 import type {
+  BackupResultDto,
   ConsentPreview,
   DashboardSummaryDto,
+  DeleteReport,
+  DeleteResultDto,
+  DeleteScopeDto,
+  DoctorReport,
   IntervalDto,
   IpcTransport,
+  PrivacyOverviewDto,
+  RetentionPolicy,
   SessionActionArgs,
   SessionConfirmArgs,
   SessionRequestArgs,
   SessionSnapshot,
   SessionStopArgs,
+  SettingsDto,
+  SettingsUpdateDto,
   TrayStatusDto,
 } from "./types";
 
@@ -109,4 +118,42 @@ export function activityListIntervals(sessionId?: string | null): Promise<Interv
 
 export function activityLoadFixtureDemo(): Promise<DashboardSummaryDto> {
   return getTransport().invoke<DashboardSummaryDto>("activity_load_fixture_demo");
+}
+
+export function privacyGetOverview(): Promise<PrivacyOverviewDto> {
+  return getTransport().invoke<PrivacyOverviewDto>("privacy_get_overview");
+}
+
+export function privacySetRetention(retention: RetentionPolicy): Promise<DeleteReport> {
+  return getTransport().invoke<DeleteReport>("privacy_set_retention", { retention });
+}
+
+export function privacyDeleteData(
+  scope: DeleteScopeDto,
+  confirmed: boolean,
+): Promise<DeleteResultDto> {
+  return getTransport().invoke<DeleteResultDto>("privacy_delete_data", {
+    scope,
+    confirmed,
+  });
+}
+
+export function privacyBackupLocal(path: string): Promise<BackupResultDto> {
+  return getTransport().invoke<BackupResultDto>("privacy_backup_local", { path });
+}
+
+export function privacyRestoreLocal(path: string): Promise<BackupResultDto> {
+  return getTransport().invoke<BackupResultDto>("privacy_restore_local", { path });
+}
+
+export function healthDoctor(): Promise<DoctorReport> {
+  return getTransport().invoke<DoctorReport>("health_doctor");
+}
+
+export function settingsGet(): Promise<SettingsDto> {
+  return getTransport().invoke<SettingsDto>("settings_get");
+}
+
+export function settingsUpdate(patch: SettingsUpdateDto): Promise<SettingsDto> {
+  return getTransport().invoke<SettingsDto>("settings_update", { patch });
 }
