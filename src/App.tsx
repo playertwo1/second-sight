@@ -430,14 +430,16 @@ export default function App() {
       taskId: string;
       voluntaryDescription: string;
       safeTemplateId: string;
-    }) => {
+    }): Promise<boolean> => {
       setBusyAction(true);
       dismissError();
       try {
         const created = await plansDraft(args);
         setPlans((prev) => [created, ...prev]);
+        return true;
       } catch (err) {
         reportActionError(err);
+        return false;
       } finally {
         setBusyAction(false);
       }
@@ -446,14 +448,16 @@ export default function App() {
   );
 
   const handleDiscardPlan = useCallback(
-    async (planId: string) => {
+    async (planId: string): Promise<boolean> => {
       setBusyAction(true);
       dismissError();
       try {
         await plansDiscard(planId);
         setPlans((prev) => prev.filter((p) => p.id !== planId));
+        return true;
       } catch (err) {
         reportActionError(err);
+        return false;
       } finally {
         setBusyAction(false);
       }
@@ -755,6 +759,8 @@ export default function App() {
         {activeScreen === "automations" && (
           <AutomationsPage
             plans={plans}
+            opportunities={opportunities}
+            selectedOpportunityId={selectedOpportunityId}
             busyAction={busyAction}
             onDraftPlan={handleDraftPlan}
             onDiscardPlan={handleDiscardPlan}
