@@ -256,6 +256,8 @@ impl PrivacyService for Storage {
                         .map_err(|e| map_sqlite_err(&e))?;
                     tx.execute("DELETE FROM user_tasks", [])
                         .map_err(|e| map_sqlite_err(&e))?;
+                    tx.execute("DELETE FROM exports", [])
+                        .map_err(|e| map_sqlite_err(&e))?;
                     (sess, ivs, aggs, opps)
                 }
             };
