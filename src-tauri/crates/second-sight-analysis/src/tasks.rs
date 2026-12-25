@@ -64,6 +64,36 @@ pub struct TaskSuggestion {
     pub next_action: String,
 }
 
+fn fold_category_char(c: char) -> Option<char> {
+    if ('\u{0300}'..='\u{036F}').contains(&c) {
+        return None;
+    }
+    let folded = match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => 'a',
+        'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => 'i',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => 'u',
+        'ç' | 'Ç' => 'c',
+        'ñ' | 'Ñ' => 'n',
+        'ý' | 'ÿ' | 'Ý' | 'Ÿ' => 'y',
+        other => other.to_ascii_lowercase(),
+    };
+    Some(folded)
+}
+
+fn normalize_error_category(raw: &str) -> String {
+    let mut folded = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if let Some(c) = fold_category_char(ch) {
+            for lc in c.to_lowercase() {
+                folded.push(lc);
+            }
+        }
+    }
+    folded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Registro em memória de tarefas declaradas e ocorrências de erro (`R03`/`R04`).
 #[derive(Debug, Default)]
 pub struct VoluntaryTaskRegistry {
@@ -159,7 +189,7 @@ impl VoluntaryTaskRegistry {
         let occurrence = ErrorOccurrence {
             id: Uuid::new_v4(),
             task_id,
-            category: category_trim.to_ascii_lowercase(),
+            category: normalize_error_category(category_trim),
             note: sanitized_note,
             created_at: created_at.to_owned(),
         };
@@ -222,7 +252,8 @@ impl VoluntaryTaskRegistry {
 
         let mut counts: BTreeMap<String, u64> = BTreeMap::new();
         for err in guard.errors.iter().filter(|e| e.task_id == task_id) {
-            *counts.entry(err.category.clone()).or_insert(0) += 1;
+            let key = normalize_error_category(&err.category);
+            *counts.entry(key).or_insert(0) += 1;
         }
 
         let mut suggestions = Vec::new();

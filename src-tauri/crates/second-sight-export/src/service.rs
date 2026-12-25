@@ -6,6 +6,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use second_sight_core::{
     sha256_hex, DomainError, ExportFormat, ExportPreview, ExportReceipt, ExportSelection,
@@ -13,8 +14,38 @@ use second_sight_core::{
 };
 use uuid::Uuid;
 
-use crate::filter::{is_blocked_app_key, reject_if_forbidden, validate_destination};
+use crate::filter::{
+    is_blocked_app_key, reject_if_forbidden, reject_if_url_or_path, validate_destination,
+};
 use crate::format::{render_payload, ExportRecord, ExportablePlan, ExportableSession};
+
+/// Gera timestamp UTC ISO 8601 (`YYYY-MM-DDTHH:MM:SSZ`) sem dependências externas.
+#[must_use]
+pub fn current_utc_iso() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Algoritmo civil_from_days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
 
 /// TTL padrão de um preview de exportação em milissegundos (5 minutos).
 pub const DEFAULT_EXPORT_PREVIEW_TTL_MS: u64 = 5 * 60_000;
@@ -123,6 +154,7 @@ impl ExportDataStore {
     fn validate_session(&self, session: &ExportableSession) -> Result<(), DomainError> {
         if let Some(note) = &session.optional_note {
             reject_if_forbidden(note)?;
+            reject_if_url_or_path(note)?;
         }
         reject_if_forbidden(&session.started_at)?;
         reject_if_forbidden(&session.ended_at)?;
@@ -288,7 +320,7 @@ impl CoreExportService for LocalExportService {
             export_id: Uuid::new_v4(),
             format: entry.preview.format,
             payload_hash_sha256: current_hash,
-            exported_at: "1970-01-01T00:00:00Z".to_owned(),
+            exported_at: current_utc_iso(),
             status: "exported".to_owned(),
         };
 
