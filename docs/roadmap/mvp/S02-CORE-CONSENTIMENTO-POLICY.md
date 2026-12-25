@@ -1,0 +1,20 @@
+# S02 — Core: Consentimento e PolicyEngine Fail-Closed
+
+**Estado:** Não iniciada. **Checkpoint:** `CP2`. **PR:** `PR-02a`. **Índice:** [MVP](../MVP.md).
+
+**Resultado:** Domínio completo, `ConsentManager`, `PolicyEngine` fail-closed e contratos de erro discriminados implementados e provados em `second-sight-core`.
+
+**Pré-requisito:** `CP0` e `CP1` aprovados.
+
+## Subfases
+- [ ] **S02.1** Congelar tipos de domínio, traits (`ConsentService`, `PolicyEngine`, `ActivitySource`, `Intervalizer`) e enum de erros discriminados (`CONSENT_REQUIRED`, `SESSION_EXPIRED`, `DENIED_SCOPE`, `LOCKED`, `POLICY_UNAVAILABLE`, etc. — §10) em `second-sight-core`.
+- [ ] **S02.2** Implementar máquina de estados determinística `OFF → CONSENT_PENDING → ACTIVE_METADATA ⇄ PAUSED → STOPPING → OFF` e transição obrigatória para `SAFE_OFF` em erro/falha (`ADR-003`, `AC01`, `AC03`, `AC20`).
+- [ ] **S02.3** Implementar `PolicyEngine::can_observe` com `default deny`, expiração por relógio monotônico, chaves opacas (`app_id` derivado de `app_key`) e reautorização obrigatória em mudança de escopo (`AC02`, `AC03`).
+- [ ] **S02.4** Implementar lista fixa de exclusões rígidas (`hard_deny`: navegadores, e-mail, mensageria, gerenciadores de senha, bancos, VPN, RDP, terminais sensíveis, admin) que bloqueia mesmo se tentado na allowlist (`AC28`).
+- [ ] **S02.5** Garantir idempotência com `request_id` + mutex em `RequestSession`, `Confirm`, `Pause`, `Stop` e `Resume` (proibindo `Resume` após `LOCKED`/`SAFE_OFF`).
+- [ ] **S02.6** Escrever suíte de testes unitários cobrindo 100% das transições válidas/inválidas, política corrompida, expiração e tentativa de burlar `hard_deny`.
+
+## Aceite (`CP2`)
+- `cargo test -p second-sight-core` com `PASS` em 100% dos cenários de transição, corrupção de política e `AC01`, `AC02`, `AC03`, `AC20`, `AC28`.
+- `S03` e `S04` desbloqueadas em paralelo a partir dos traits congelados.
+- Nenhum acesso direto a rede, filesystem irrestrito ou APIs de captura visual dentro de `second-sight-core`.
