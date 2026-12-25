@@ -133,10 +133,12 @@ export default function App() {
   const [activeExportReceipt, setActiveExportReceipt] = useState<ExportReceiptDto | null>(null);
   const [reportsIncludePlans, setReportsIncludePlans] = useState(false);
   const [settings, setSettings] = useState<SettingsDto | null>(null);
+  const [hydrating, setHydrating] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
   const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const errorFromBackendRef = useRef(false);
+  const userNavigatedRef = useRef(false);
 
   const reportBackendFailure = useCallback((err: unknown) => {
     setBackendUnavailable(true);
@@ -168,11 +170,13 @@ export default function App() {
   }, []);
 
   const handleNavigate = useCallback((screen: ScreenId) => {
+    userNavigatedRef.current = true;
     setReportsIncludePlans(false);
     setActiveScreen(screen);
   }, []);
 
   const handleOpenPlansExport = useCallback(() => {
+    userNavigatedRef.current = true;
     setReportsIncludePlans(true);
     setActiveExportPreview(null);
     setActiveExportReceipt(null);
@@ -229,6 +233,12 @@ export default function App() {
         setPlans(nextPlans);
         setSettings(nextSettings);
         setSelectedOpportunityId((prev) => prev ?? nextOpps[0]?.id ?? null);
+        if (
+          !userNavigatedRef.current &&
+          (nextSnap.state !== "OFF" || nextSummary.total_ms > 0 || nextOpps.length > 0)
+        ) {
+          setActiveScreen("dashboard");
+        }
         clearBackendFailure();
         return reportsGetWeeklyKpis(nextOpps.map((o) => o.id));
       })
@@ -239,6 +249,10 @@ export default function App() {
       .catch((err: unknown) => {
         if (!active) return;
         reportBackendFailure(err);
+      })
+      .finally(() => {
+        if (!active) return;
+        setHydrating(false);
       });
     return () => {
       active = false;
@@ -652,6 +666,7 @@ export default function App() {
         activeScreen={activeScreen}
         snapshot={snapshot}
         trayStatus={trayStatus}
+        hydrating={hydrating}
         backendUnavailable={backendUnavailable}
         globalError={globalError}
         isPreviewFallback={!isTauriRuntime()}
@@ -715,6 +730,7 @@ export default function App() {
             busyAction={busyAction}
             onSelectOpportunity={setSelectedOpportunityId}
             onOpenReview={(id) => {
+              userNavigatedRef.current = true;
               setSelectedOpportunityId(id);
               setActiveScreen("review");
             }}
