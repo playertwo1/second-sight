@@ -9,5 +9,7 @@ description = "Second Sight — núcleo de domínio, ConsentManager e PolicyEngi
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
