@@ -2,7 +2,7 @@
 
 - **Data da verificação:** 2026-12-25 (UTC)
 - **Fonte dos metadados:** API pública do `crates.io` (`crates.io/api/v1/crates/*`) e `npm view` no registro oficial npm em `2026-12-25`.
-- **Licença do projeto:** **MIT** ([`LICENSE`](../../LICENSE)) — compatível com todas as dependências abaixo (`MIT`, `Apache-2.0` e `Apache-2.0 OR MIT`).
+- **Licença do projeto:** **MIT** ([`LICENSE`](../../LICENSE)) — compatível com todas as dependências diretas abaixo (`MIT`, `Apache-2.0` e `Apache-2.0 OR MIT`) e transitivas auditadas na §3.
 
 > **Nota sobre benchmarks de runtime:** consumo de CPU/RAM combinado (processo Rust + WebView2) e acessibilidade com NVDA/Narrator serão medidos sobre o workspace executável e fixture sintética em `S01` (`baseline-f0.md`, `10 min` em `S01.5`), `S07–S09` (UI e acessibilidade) e `S10` (`benchmarks-mvp.md`, `30 min` em `S10.4` e validação final `S10.5`). Nenhum número de runtime é fabricado neste documento.
 

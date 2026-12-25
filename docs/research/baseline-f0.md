@@ -87,7 +87,7 @@ Todos a partir da raiz do repositório, com `CARGO_TARGET_DIR=G:\t3\scratch\seco
 - `cargo fmt --all -- --check` → **PASS**
 - `cargo check --locked -p second-sight-platform --all-targets` → **PASS**
 - `cargo clippy --workspace --all-targets --locked -- -D warnings` → **PASS**
-- `cargo test --workspace --locked` → **PASS** (platform: 18; synthetic-fixture: 14; core: 1)
+- `cargo test --workspace --locked` → **PASS** (platform: 19; synthetic-fixture: 14; core: 1)
 - `npm ci`, `npm run lint`, `npm run typecheck`, `npm run test` (4 testes), `npm run build` → **PASS**
 - `npm run tauri -- build --no-bundle` → **PASS** (release)
 - `cargo run -p synthetic-fixture --bin synthetic-dataset -- --seed 42 --segments 120` → **PASS**; sem canários nem nomes de apps bloqueados na saída.

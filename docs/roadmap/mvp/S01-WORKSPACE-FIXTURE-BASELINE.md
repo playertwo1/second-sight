@@ -28,7 +28,7 @@
 - `cargo fmt --all -- --check` → `PASS`
 - `cargo check --locked -p second-sight-platform --all-targets` → `PASS`
 - `cargo clippy --workspace --all-targets --locked -- -D warnings` → `PASS`
-- `cargo test --workspace --locked` → `PASS` (33 testes: `second-sight-core` 1, `second-sight-platform` 18, `synthetic-fixture` 14)
+- `cargo test --workspace --locked` → `PASS` (34 testes: `second-sight-core` 1, `second-sight-platform` 19, `synthetic-fixture` 14)
 - `cargo tree -p second-sight` → `PASS` (`second-sight-visual-spike` ausente no grafo padrão)
 - `npm run lint`, `npm run typecheck`, `npm run test` (4/4), `npm run build` → `PASS`
 - Baseline medido em `docs/research/baseline-f0.md`: spike 600,46 s (`CPU 0,001%`, `WS 5,6 MiB`, `0` eventos após `pause`/`lock`/`stop`); shell Tauri (`WS ~359 MiB`, mitigação obrigatória de destruição/suspensão do WebView2 na bandeja registrada para `S03`).

@@ -143,12 +143,6 @@ impl SessionEventListener {
         }
     }
 
-    /// Expõe o `HWND` apenas para testes de despacho de mensagens Win32.
-    #[cfg(test)]
-    pub(crate) fn hwnd(&self) -> HWND {
-        HWND(self.hwnd_raw as *mut core::ffi::c_void)
-    }
-
     /// Encerra o listener, remove os registros WTS/energia e aguarda a thread terminar.
     pub fn stop(mut self) {
         self.shutdown();
@@ -156,21 +150,20 @@ impl SessionEventListener {
 
     fn shutdown(&mut self) {
         if let Some(handle) = self.thread.take() {
-            if handle.thread().id() == thread::current().id() {
-                // Evita autodeadlock caso chamado a partir do próprio callback.
-                return;
-            }
+            let same_thread = handle.thread().id() == thread::current().id();
             let hwnd = HWND(self.hwnd_raw as *mut core::ffi::c_void);
             if !hwnd.0.is_null() {
                 // SAFETY: `hwnd` pertence à thread criada em `start`; `WM_CLOSE` acorda o loop e
                 // cancela os registros/destrói a janela na própria thread.
                 let posted = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
                 if posted.is_err() && !handle.is_finished() {
-                    // Se o HWND já não aceita mensagens e a thread ainda não encerrou, não trava indefinidamente.
                     return;
                 }
             }
-            let _ = handle.join();
+            if !same_thread {
+                // Evita autodeadlock caso chamado a partir do próprio callback.
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -434,7 +427,7 @@ mod tests {
         })
         .expect("listener must start");
 
-        let hwnd = listener.hwnd();
+        let hwnd = listener_hwnd(&listener);
         // SAFETY: `hwnd` pertence ao listener ativo; testa despacho direto via fila Win32
         // (não substitui teste físico de suspensão do SO).
         unsafe {
@@ -474,62 +467,114 @@ mod tests {
         );
     }
 
+    const FORBIDDEN_APIS: [&str; 11] = [
+        "GetWindowText",
+        "SetWindowsHookEx",
+        "SetWinEventHook",
+        "RegisterRawInputDevices",
+        "GetAsyncKeyState",
+        "GetKeyboardState",
+        "OpenClipboard",
+        "GetClipboardData",
+        "SendInput",
+        "keybd_event",
+        "mouse_event",
+    ];
+
+    fn listener_hwnd(listener: &SessionEventListener) -> HWND {
+        HWND(listener.hwnd_raw as *mut core::ffi::c_void)
+    }
+
+    fn extract_production_code(content: &str) -> &str {
+        for marker in ["#[cfg(test)]\r\nmod tests", "#[cfg(test)]\nmod tests"] {
+            if let Some((prefix, _)) = content.split_once(marker) {
+                return prefix;
+            }
+        }
+        panic!("marcador `#[cfg(test)] mod tests` nao encontrado em session_events.rs");
+    }
+
+    fn find_forbidden_apis(source: &str, strict_substring: bool) -> Vec<&'static str> {
+        let mut found = Vec::new();
+        for api in FORBIDDEN_APIS {
+            let matched = if strict_substring {
+                source.contains(api)
+            } else {
+                source.contains(&format!("{api}("))
+                    || source.contains(&format!("{api}W("))
+                    || source.contains(&format!("{api}A("))
+            };
+            if matched {
+                found.push(api);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn forbidden_api_scanner_detects_mutated_window_proc() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("session_events.rs");
+        let content = fs::read_to_string(&path).expect("read session_events.rs");
+        let mutated = content.replacen(
+            "unsafe extern \"system\" fn window_proc(",
+            "let _ = (SetWindowsHookExW(0), GetWindowTextW(0), OpenClipboard(0));\nunsafe extern \"system\" fn window_proc(",
+            1,
+        );
+        let code_part = extract_production_code(&mutated);
+        assert!(code_part.contains("fn window_proc"));
+        assert!(code_part.contains("fn run_message_loop"));
+        let hits = find_forbidden_apis(code_part, true);
+        assert_eq!(
+            hits,
+            vec!["GetWindowText", "SetWindowsHookEx", "OpenClipboard"]
+        );
+    }
+
     #[test]
     fn platform_crate_contains_no_forbidden_capture_apis() {
-        let forbidden = [
-            "GetWindowText",
-            "SetWindowsHookEx",
-            "SetWinEventHook",
-            "RegisterRawInputDevices",
-            "GetAsyncKeyState",
-            "GetKeyboardState",
-            "OpenClipboard",
-            "GetClipboardData",
-            "SendInput",
-            "keybd_event",
-            "mouse_event",
-        ];
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut checked_files = 0usize;
-        scan_dir_for_forbidden(&src_dir, &forbidden, &mut checked_files);
+        scan_dir_for_forbidden(&src_dir, &mut checked_files);
         assert!(
             checked_files >= 5,
             "expected platform source files to be scanned"
         );
     }
 
-    fn scan_dir_for_forbidden(dir: &Path, forbidden: &[&str], checked: &mut usize) {
+    fn scan_dir_for_forbidden(dir: &Path, checked: &mut usize) {
         for entry in fs::read_dir(dir).expect("read src dir") {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
-                scan_dir_for_forbidden(&path, forbidden, checked);
+                scan_dir_for_forbidden(&path, checked);
             } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
                 *checked += 1;
                 let content = fs::read_to_string(&path).expect("read rs file");
-                // Ignora o bloco de testes deste arquivo ao listar os nomes em `forbidden`.
                 if path.file_name().and_then(|n| n.to_str()) == Some("session_events.rs") {
-                    let code_part = content.split("#[cfg(test)]").next().unwrap_or("");
-                    for api in forbidden {
-                        assert!(
-                            !code_part.contains(api),
-                            "API proibida `{api}` encontrada em {}",
-                            path.display()
-                        );
-                    }
-                    continue;
-                }
-                for api in forbidden {
-                    let needle = format!("{api}(");
-                    let needle_w = format!("{api}W(");
-                    let needle_a = format!("{api}A(");
+                    let code_part = extract_production_code(&content);
                     assert!(
-                        !content.contains(&needle)
-                            && !content.contains(&needle_w)
-                            && !content.contains(&needle_a),
-                        "API proibida `{api}` encontrada em {}",
+                        code_part.contains("fn window_proc"),
+                        "scanner deve cobrir `fn window_proc`"
+                    );
+                    assert!(
+                        code_part.contains("fn run_message_loop"),
+                        "scanner deve cobrir `fn run_message_loop`"
+                    );
+                    let hits = find_forbidden_apis(code_part, true);
+                    assert!(
+                        hits.is_empty(),
+                        "APIs proibidas encontradas em {}: {hits:?}",
                         path.display()
                     );
+                    continue;
                 }
+                let hits = find_forbidden_apis(&content, false);
+                assert!(
+                    hits.is_empty(),
+                    "APIs proibidas encontradas em {}: {hits:?}",
+                    path.display()
+                );
             }
         }
     }
