@@ -34,7 +34,18 @@ pub fn run() {
 
             let handle_for_listener = handle.clone();
             state.start_session_listener(move |_snapshot| {
+                if handle_for_listener.state::<AppState>().is_quitting() {
+                    return;
+                }
                 let _ = tray::refresh_tray(&handle_for_listener);
+            });
+
+            let handle_for_watchdog = handle.clone();
+            state.start_watchdog(move |_snapshot| {
+                if handle_for_watchdog.state::<AppState>().is_quitting() {
+                    return;
+                }
+                let _ = tray::refresh_tray(&handle_for_watchdog);
             });
             Ok(())
         })
@@ -73,4 +84,60 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    const FORBIDDEN_SHELL_PATTERNS: [&str; 7] = [
+        "SetWindowsHookEx",
+        "GetAsyncKeyState",
+        "GetWindowText",
+        "OpenClipboard",
+        "GetClipboardData",
+        "SendInput",
+        "Command::new",
+    ];
+
+    fn strip_test_module(content: &str) -> &str {
+        for marker in ["#[cfg(test)]\r\nmod tests", "#[cfg(test)]\nmod tests"] {
+            if let Some((prefix, _)) = content.split_once(marker) {
+                return prefix;
+            }
+        }
+        content
+    }
+
+    fn scan_dir(dir: &Path, checked: &mut usize) {
+        for entry in fs::read_dir(dir).expect("read src dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                scan_dir(&path, checked);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                *checked += 1;
+                let content = fs::read_to_string(&path).expect("read rs file");
+                let code_part = strip_test_module(&content);
+                for pattern in FORBIDDEN_SHELL_PATTERNS {
+                    assert!(
+                        !code_part.contains(pattern),
+                        "API ou comando proibido `{pattern}` encontrado em {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shell_crate_contains_no_forbidden_apis_or_commands() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut checked = 0usize;
+        scan_dir(&src_dir, &mut checked);
+        assert!(
+            checked >= 5,
+            "esperava escanear pelo menos 5 arquivos .rs em src-tauri/src, achou {checked}"
+        );
+    }
 }
