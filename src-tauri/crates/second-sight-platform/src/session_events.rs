@@ -10,9 +10,11 @@
 //! (fail-closed). Não lê títulos de janelas, URLs, teclas, clipboard nem conteúdo de tela.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::{self, JoinHandle};
+
+use second_sight_core::OsLifecycleEvent;
 
 use windows::core::w;
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -28,8 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
     TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, GWLP_USERDATA, HWND_MESSAGE, MSG,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
-    WNDCLASSW, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF,
-    WTS_SESSION_UNLOCK,
+    WNDCLASSW, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT,
+    WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF, WTS_SESSION_UNLOCK,
 };
 
 use crate::monitor::SpikeMonitor;
@@ -50,6 +52,8 @@ pub enum OsSessionEvent {
     SessionLogoff,
     /// Sessão desconectada local ou remotamente (`WTS_CONSOLE_DISCONNECT` / `WTS_REMOTE_DISCONNECT`).
     SessionDisconnect,
+    /// Sessão reconectada local ou remotamente (`WTS_CONSOLE_CONNECT` / `WTS_REMOTE_CONNECT`). Nunca retoma coleta sozinho.
+    SessionReconnect,
     /// Sistema entrando em suspensão (`PBT_APMSUSPEND`).
     SystemSuspend,
     /// Sistema retornando de suspensão (`PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND`). Nunca retoma coleta sozinho.
@@ -69,6 +73,7 @@ pub fn decode_win32_message(msg: u32, wparam: usize) -> Option<OsSessionEvent> {
                 WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
                     Some(OsSessionEvent::SessionDisconnect)
                 }
+                WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => Some(OsSessionEvent::SessionReconnect),
                 _ => None,
             }
         }
@@ -83,6 +88,20 @@ pub fn decode_win32_message(msg: u32, wparam: usize) -> Option<OsSessionEvent> {
     }
 }
 
+/// Converte um [`OsSessionEvent`] no contrato [`OsLifecycleEvent`] do `second-sight-core`.
+#[must_use]
+pub fn to_lifecycle_event(event: OsSessionEvent) -> OsLifecycleEvent {
+    match event {
+        OsSessionEvent::SessionLock => OsLifecycleEvent::SessionLock,
+        OsSessionEvent::SessionUnlock => OsLifecycleEvent::SessionUnlock,
+        OsSessionEvent::SessionLogoff => OsLifecycleEvent::SessionLogoff,
+        OsSessionEvent::SessionDisconnect => OsLifecycleEvent::SessionDisconnect,
+        OsSessionEvent::SessionReconnect => OsLifecycleEvent::SessionReconnect,
+        OsSessionEvent::SystemSuspend => OsLifecycleEvent::SystemSuspend,
+        OsSessionEvent::SystemResume => OsLifecycleEvent::SystemResume,
+    }
+}
+
 /// Aplica um evento do SO ao `SpikeMonitor` de forma fail-closed (nunca retoma automaticamente).
 pub fn apply_os_event_to_monitor(monitor: &mut SpikeMonitor, event: OsSessionEvent) {
     match event {
@@ -91,10 +110,12 @@ pub fn apply_os_event_to_monitor(monitor: &mut SpikeMonitor, event: OsSessionEve
         OsSessionEvent::SystemSuspend => monitor.on_suspend(),
         OsSessionEvent::SystemResume => monitor.on_resume(),
         OsSessionEvent::SessionLogoff | OsSessionEvent::SessionDisconnect => monitor.stop(),
+        OsSessionEvent::SessionReconnect => {}
     }
 }
 
 type EventCallback = Box<dyn Fn(OsSessionEvent) + Send + 'static>;
+type FatalCallback = Box<dyn Fn() + Send + Sync + 'static>;
 
 /// Estado alocado na stack da própria thread `run_message_loop`.
 ///
@@ -102,12 +123,14 @@ type EventCallback = Box<dyn Fn(OsSessionEvent) + Send + 'static>;
 /// evitando `Box::from_raw` e qualquer acesso a `hwnd` após o término do loop de mensagens.
 struct WindowState {
     callback: EventCallback,
+    on_fatal: Option<FatalCallback>,
     power_notify: HPOWERNOTIFY,
 }
 
 /// Listener ativo sobre janela oculta `HWND_MESSAGE` em thread dedicada.
 pub struct SessionEventListener {
     hwnd_raw: isize,
+    shutdown_requested: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -119,17 +142,36 @@ impl SessionEventListener {
     where
         F: Fn(OsSessionEvent) + Send + 'static,
     {
+        Self::start_inner(Box::new(callback), None)
+    }
+
+    /// Inicia o listener com handler opcional acionado em pânico no callback ou saída inesperada
+    /// do loop de mensagens (`SAFE_OFF` fail-closed).
+    pub fn start_with_fatal<F, G>(callback: F, on_fatal: G) -> Result<Self, PlatformError>
+    where
+        F: Fn(OsSessionEvent) + Send + 'static,
+        G: Fn() + Send + Sync + 'static,
+    {
+        Self::start_inner(Box::new(callback), Some(Box::new(on_fatal)))
+    }
+
+    fn start_inner(
+        cb: EventCallback,
+        on_fatal: Option<FatalCallback>,
+    ) -> Result<Self, PlatformError> {
         let (tx, rx) = mpsc::channel::<Result<isize, PlatformError>>();
-        let cb: EventCallback = Box::new(callback);
+        let shutdown_requested = Arc::new(AtomicBool::new(false));
+        let shutdown_worker = Arc::clone(&shutdown_requested);
 
         let handle = thread::Builder::new()
             .name("second-sight-session-events".to_owned())
-            .spawn(move || run_message_loop(cb, tx))
+            .spawn(move || run_message_loop(cb, on_fatal, shutdown_worker, tx))
             .map_err(|_| PlatformError::Api("thread::spawn"))?;
 
         match rx.recv() {
             Ok(Ok(hwnd_raw)) => Ok(Self {
                 hwnd_raw,
+                shutdown_requested,
                 thread: Some(handle),
             }),
             Ok(Err(err)) => {
@@ -149,6 +191,7 @@ impl SessionEventListener {
     }
 
     fn shutdown(&mut self) {
+        self.shutdown_requested.store(true, Ordering::Release);
         if let Some(handle) = self.thread.take() {
             let same_thread = handle.thread().id() == thread::current().id();
             let hwnd = HWND(self.hwnd_raw as *mut core::ffi::c_void);
@@ -194,7 +237,12 @@ fn ensure_window_class(hinstance: HINSTANCE) -> Result<(), PlatformError> {
     *result
 }
 
-fn run_message_loop(callback: EventCallback, ready_tx: mpsc::Sender<Result<isize, PlatformError>>) {
+fn run_message_loop(
+    callback: EventCallback,
+    on_fatal: Option<FatalCallback>,
+    shutdown_requested: Arc<AtomicBool>,
+    ready_tx: mpsc::Sender<Result<isize, PlatformError>>,
+) {
     // SAFETY: `None` obtém o HINSTANCE do módulo executável atual.
     let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
         let _ = ready_tx.send(Err(PlatformError::Api("GetModuleHandleW")));
@@ -256,6 +304,7 @@ fn run_message_loop(callback: EventCallback, ready_tx: mpsc::Sender<Result<isize
 
     let mut state = WindowState {
         callback,
+        on_fatal,
         power_notify,
     };
     let state_ptr: *mut WindowState = &mut state;
@@ -288,6 +337,13 @@ fn run_message_loop(callback: EventCallback, ready_tx: mpsc::Sender<Result<isize
         let _ = unsafe { UnregisterSuspendResumeNotification(state.power_notify) };
         state.power_notify = HPOWERNOTIFY::default();
     }
+
+    // Saída inesperada fora de `shutdown()`: sinaliza fail-closed (`SAFE_OFF`).
+    if !shutdown_requested.load(Ordering::Acquire) {
+        if let Some(ref fatal) = state.on_fatal {
+            let _ = catch_unwind(AssertUnwindSafe(fatal));
+        }
+    }
 }
 
 unsafe extern "system" fn window_proc(
@@ -301,7 +357,11 @@ unsafe extern "system" fn window_proc(
         let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
         if !ptr.is_null() {
             let state = unsafe { &*ptr };
-            let _ = catch_unwind(AssertUnwindSafe(|| (state.callback)(event)));
+            if catch_unwind(AssertUnwindSafe(|| (state.callback)(event))).is_err() {
+                if let Some(ref fatal) = state.on_fatal {
+                    let _ = catch_unwind(AssertUnwindSafe(fatal));
+                }
+            }
         }
     }
 
