@@ -125,7 +125,7 @@ export function SettingsPage({
               Limites de desempenho e bateria
             </h2>
             <p className="mt-0.5 text-xs" style={{ color: "var(--text-2)" }}>
-              Operação em CPU sem GPU dedicada (`ADR-001`).
+              Operação leve em CPU, sem necessidade de GPU dedicada.
             </p>
           </div>
 
@@ -210,7 +210,7 @@ export function SettingsPage({
               color: "var(--text-2)",
             }}
           >
-            Limites persistidos em <code className="font-mono-tabular">settings</code> e ativos para
+            Limites salvos localmente e ativos para
             futuras sessões de coleta local:{" "}
             <span className="font-mono-tabular" style={{ color: "var(--text-1)" }}>
               CPU ≤ {currentSettings?.cpu_limit_pct ?? 5}% · economia de bateria:{" "}

@@ -137,6 +137,7 @@ export default function App() {
   const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const errorFromBackendRef = useRef(false);
+  const userNavigatedRef = useRef(false);
 
   const reportBackendFailure = useCallback((err: unknown) => {
     setBackendUnavailable(true);
@@ -168,11 +169,13 @@ export default function App() {
   }, []);
 
   const handleNavigate = useCallback((screen: ScreenId) => {
+    userNavigatedRef.current = true;
     setReportsIncludePlans(false);
     setActiveScreen(screen);
   }, []);
 
   const handleOpenPlansExport = useCallback(() => {
+    userNavigatedRef.current = true;
     setReportsIncludePlans(true);
     setActiveExportPreview(null);
     setActiveExportReceipt(null);
@@ -229,6 +232,12 @@ export default function App() {
         setPlans(nextPlans);
         setSettings(nextSettings);
         setSelectedOpportunityId((prev) => prev ?? nextOpps[0]?.id ?? null);
+        if (
+          !userNavigatedRef.current &&
+          (nextSnap.state !== "OFF" || nextSummary.total_ms > 0 || nextOpps.length > 0)
+        ) {
+          setActiveScreen("dashboard");
+        }
         clearBackendFailure();
         return reportsGetWeeklyKpis(nextOpps.map((o) => o.id));
       })
@@ -711,6 +720,7 @@ export default function App() {
             busyAction={busyAction}
             onSelectOpportunity={setSelectedOpportunityId}
             onOpenReview={(id) => {
+              userNavigatedRef.current = true;
               setSelectedOpportunityId(id);
               setActiveScreen("review");
             }}

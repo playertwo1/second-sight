@@ -139,7 +139,7 @@ export function AppShell({
                 className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider"
                 style={{ color: "var(--text-3)" }}
               >
-                Núcleo · Onda 2
+                Navegação
               </p>
               <ul className="space-y-0.5">
                 {ACTIVE_NAV_ITEMS.map((item) => {
@@ -172,29 +172,31 @@ export function AppShell({
               </ul>
             </nav>
 
-            <div className="hidden md:block" style={{ borderTop: "1px solid var(--border)", paddingTop: "12px" }}>
-              <p
-                className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider"
-                style={{ color: "var(--text-3)" }}
-              >
-                Próximas fatias
-              </p>
-              <ul className="space-y-0.5" aria-label="Telas planejadas">
-                {UPCOMING_NAV_ITEMS.map((item) => (
-                  <li
-                    key={item.code}
-                    className="flex items-center justify-between px-2.5 py-1.5 text-xs"
-                    style={{ color: "var(--text-3)" }}
-                  >
-                    <span className="flex items-center gap-2">
-                      <span className="font-mono-tabular text-[10px]">{item.code}</span>
-                      <span>{item.label}</span>
-                    </span>
-                    <span className="font-mono-tabular text-[10px]">{item.milestone}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            {UPCOMING_NAV_ITEMS.length > 0 && (
+              <div className="hidden md:block" style={{ borderTop: "1px solid var(--border)", paddingTop: "12px" }}>
+                <p
+                  className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider"
+                  style={{ color: "var(--text-3)" }}
+                >
+                  Próximas fatias
+                </p>
+                <ul className="space-y-0.5" aria-label="Telas planejadas">
+                  {UPCOMING_NAV_ITEMS.map((item) => (
+                    <li
+                      key={item.code}
+                      className="flex items-center justify-between px-2.5 py-1.5 text-xs"
+                      style={{ color: "var(--text-3)" }}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="font-mono-tabular text-[10px]">{item.code}</span>
+                        <span>{item.label}</span>
+                      </span>
+                      <span className="font-mono-tabular text-[10px]">{item.milestone}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
 
           {/* Cartão persistente de estado real do ConsentManager / Tray */}
