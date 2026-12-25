@@ -1,9 +1,10 @@
 # ADR-002: Persistência local SQLite (WAL), retenção e exclusão
 
-- **Estado:** Proposta (a validar e congelar em `PR-01` / `PR-03`)
+- **Estado:** Aprovada pelo proprietário (25/12/2026)
 - **Referência:** [`docs/SPEC.md`](../SPEC.md) §§3.2, 9 e 12
+- **Consistência:** Alinhada à [`ADR-001`](ADR-001-stack-tauri-rust-react.md) (`rusqlite 0.44.0` bundled, licença MIT) e ao [`LICENSE`](../../LICENSE) MIT do projeto.
 
-## Decisão proposta
+## Decisão aprovada
 
 1. Utilizar **SQLite** embarcado via crate `rusqlite` (com `bundled` e versão pinada no `Cargo.lock`) em diretório local de dados do usuário (`%LOCALAPPDATA%\SecondSight\data\second_sight.db`) protegido por ACL restrita ao usuário corrente.
 2. Habilitar em toda conexão:

@@ -1,9 +1,10 @@
 # ADR-004: Isolamento do Spike Visual (`Windows.Graphics.Capture`) por Feature Flag
 
-- **Estado:** Proposta (a validar apenas após aprovação do MVP de metadados em `PR-09`)
+- **Estado:** Aprovada pelo proprietário (25/12/2026) — **`visual_spike = OFF` por padrão**
 - **Referência:** [`docs/SPEC.md`](../SPEC.md) §§2, 3, 5, 15 e 16 (`AC23`)
+- **Consistência:** Alinhada à [`ADR-001`](ADR-001-stack-tauri-rust-react.md) (`second-sight-visual-spike` isolado) e ao [`LICENSE`](../../LICENSE) MIT do projeto.
 
-## Decisão proposta
+## Decisão aprovada
 
 1. Manter toda experimentação visual confinada ao crate `src-tauri/crates/second-sight-visual-spike`, protegido por feature flag de compilação e runtime **`visual_spike` desligada (`OFF`) por padrão** em qualquer build de release do MVP.
 2. **Escopo restrito do spike (`PR-10`):**

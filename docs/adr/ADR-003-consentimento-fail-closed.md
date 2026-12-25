@@ -1,9 +1,10 @@
 # ADR-003: Máquina de estados de consentimento e `PolicyEngine` fail-closed
 
-- **Estado:** Proposta (a validar e congelar em `PR-01` / `PR-02`)
+- **Estado:** Aprovada pelo proprietário (25/12/2026)
 - **Referência:** [`docs/SPEC.md`](../SPEC.md) §§3, 5, 10 e 12
+- **Consistência:** Alinhada à [`ADR-001`](ADR-001-stack-tauri-rust-react.md) (`second-sight-core` + `second-sight-platform` via `windows 0.101.0`, licença MIT/Apache-2.0) e ao [`LICENSE`](../../LICENSE) MIT do projeto.
 
-## Decisão proposta
+## Decisão aprovada
 
 1. Centralizar toda a autoridade de autorização no crate Rust `second-sight-core` (`ConsentManager` + `PolicyEngine`). O frontend React **nunca** decide se a coleta está permitida e **nunca** chama APIs de plataforma diretamente.
 2. **Máquina de estados determinística:**
