@@ -7,6 +7,10 @@
 pub mod metrics;
 pub mod monitor;
 pub mod sensor;
+pub mod session_events;
 
 pub use monitor::{Observation, SpikeMonitor, SpikeState, StartError};
 pub use sensor::{PlatformError, SensorReader, WindowsSensor};
+pub use session_events::{
+    apply_os_event_to_monitor, decode_win32_message, OsSessionEvent, SessionEventListener,
+};

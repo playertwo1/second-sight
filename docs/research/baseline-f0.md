@@ -35,7 +35,7 @@ Comando: `baseline_spike.exe --duration-secs 600 --interval-ms 500 --cut-cycles 
 | Eventos emitidos após `pause`/`lock`/`stop` | **0** |
 | Anomalias de transição de estado | **0** |
 
-**Interpretação honesta:** a latência medida é a da transição interna do `SpikeMonitor`, que é síncrona e não consulta o sensor fora de `Running`. Ela **não** mede o tempo entre o usuário pressionar um atalho/bloquear a sessão e o SO entregar o evento, porque a assinatura de eventos do Windows (`WTSRegisterSessionNotification`, `PBT_APMSUSPEND`) ainda **não foi implementada** (ver §4).
+**Interpretação honesta:** a latência medida é a da transição interna do `SpikeMonitor`, que é síncrona e não consulta o sensor fora de `Running`. Ela **não** mede o tempo entre o usuário bloquear a sessão no SO e a entrega da mensagem ao processo. O listener Win32 real (`session_events.rs`: `HWND_MESSAGE` + `WTSRegisterSessionNotification` + `WM_WTSSESSION_CHANGE`/`WM_POWERBROADCAST`) foi adicionado e validado em registro real sem admin na integração de `S01`, mas a medição ponta a ponta do corte real pelo SO e a integração com System Tray ficam para `S03` (ver §4).
 
 ### 2.2 Shell Tauri (`second-sight.exe`, release, `--no-bundle`)
 
@@ -73,7 +73,8 @@ Como o alvo de RAM (≤ 250 MiB) não foi atingido com a janela aberta, fica reg
 
 | Item | Status | Motivo |
 |---|---|---|
-| Eventos reais de lock/sleep (`WTS_SESSION_LOCK`, `PBT_APMSUSPEND`) | **NOT_RUN** | O monitor expõe `on_lock`/`on_suspend`/`on_unlock`/`on_resume` e os testa, mas a assinatura Win32 (janela oculta + `WTSRegisterSessionNotification`) fica para S03, que trata lifecycle e tray. |
+| Registro Win32 `HWND_MESSAGE` + `WTSRegisterSessionNotification` | **PASS** (integração `S01`) | Implementado em `session_events.rs` (`decode_win32_message`, `apply_os_event_to_monitor`, `SessionEventListener`) e testado em Windows 11 sem admin (`windows_session_listener_registers_and_stops_cleanly`). |
+| Corte ponta a ponta por lock/sleep real do SO | **NOT_RUN** | Depende da integração completa do lifecycle + `PolicyEngine` + System Tray em `S03`. |
 | Medição com janela minimizada **na bandeja** | **NOT_RUN** | Tray é S03. A medição de §2.2 é com janela minimizada na barra de tarefas. |
 | `tauri build` com instalador NSIS | **NOT_RUN** | Compilação `tauri build --no-bundle` em release passou; o instalador depende de download das ferramentas NSIS e fica para S09. |
 | Latência ponta a ponta de corte (SO → sensor parado) | **NOT_RUN** | Depende da assinatura de eventos acima. |
