@@ -12,6 +12,7 @@ import type {
   PrivacyOverviewDto,
   RetentionPolicy,
   SessionSnapshot,
+  StoredSessionSummaryDto,
 } from "../ipc/types";
 
 interface PrivacyPageProps {
@@ -34,6 +35,14 @@ const RETENTION_OPTIONS: Array<{ value: RetentionPolicy; label: string; hint: st
 
 type DeleteMode = "session" | "older_than_days" | "all_data";
 
+function formatStoredSessionLabel(session: StoredSessionSummaryDto): string {
+  const parsed = new Date(session.started_at);
+  const dateLabel = Number.isNaN(parsed.getTime())
+    ? session.started_at
+    : parsed.toLocaleString("pt-BR");
+  return `${dateLabel} · ${session.state} · ${session.id.slice(0, 8)}`;
+}
+
 export function PrivacyPage({
   snapshot,
   busyAction,
@@ -50,6 +59,7 @@ export function PrivacyPage({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteMode, setDeleteMode] = useState<DeleteMode>("all_data");
   const [deleteDays, setDeleteDays] = useState(7);
+  const [selectedSessionId, setSelectedSessionId] = useState("");
 
   // Modal de confirmação explícita para restauração de backup local (P2).
   const [restoreOpen, setRestoreOpen] = useState(false);
@@ -141,14 +151,24 @@ export function PrivacyPage({
     }
   };
 
+  const storedSessions = overview?.stored_sessions ?? [];
+  const effectiveSessionId = storedSessions.some((s) => s.id === selectedSessionId)
+    ? selectedSessionId
+    : (storedSessions[0]?.id ?? "");
+
   const handleConfirmDelete = async () => {
     setLocalBusy(true);
     setFeedback(null);
     let scope: DeleteScopeDto;
     if (deleteMode === "session") {
+      if (!effectiveSessionId) {
+        setFeedback({ kind: "error", text: "Nenhuma sessão armazenada no banco local." });
+        setLocalBusy(false);
+        return;
+      }
       scope = {
         kind: "session",
-        session_id: snapshot.session_id ?? "00000000-0000-4000-8000-0000000000d0",
+        session_id: effectiveSessionId,
       };
     } else if (deleteMode === "older_than_days") {
       scope = { kind: "older_than_days", days: deleteDays };
@@ -159,6 +179,7 @@ export function PrivacyPage({
     try {
       const res = await privacyDeleteData(scope, true);
       setDeleteOpen(false);
+      setSelectedSessionId("");
       setFeedback({
         kind: "ok",
         text: `Exclusão concluída (${res.report.deleted_sessions} sessões, ${res.report.deleted_intervals} intervalos, ${res.report.deleted_aggregates} agregados). ${res.notice}`,
@@ -285,7 +306,7 @@ export function PrivacyPage({
           className="mt-4 grid gap-2 sm:grid-cols-4"
         >
           {RETENTION_OPTIONS.map((opt) => {
-            const active = (overview?.retention_policy ?? "days7") === opt.value;
+            const active = (overview?.retention_policy ?? "days30") === opt.value;
             return (
               <button
                 key={opt.value}
@@ -546,6 +567,44 @@ export function PrivacyPage({
                 ))}
               </div>
 
+              {deleteMode === "session" && (
+                <div className="mt-2">
+                  {storedSessions.length === 0 ? (
+                    <p
+                      className="rounded-lg px-3 py-2 text-xs"
+                      style={{
+                        backgroundColor: "var(--bg-root)",
+                        border: "1px solid var(--border)",
+                        color: "var(--text-3)",
+                      }}
+                    >
+                      Nenhuma sessão armazenada no banco local.
+                    </p>
+                  ) : (
+                    <label className="block text-xs" style={{ color: "var(--text-2)" }}>
+                      Sessão armazenada
+                      <select
+                        aria-label="Sessão armazenada para excluir"
+                        value={effectiveSessionId}
+                        onChange={(e) => setSelectedSessionId(e.target.value)}
+                        className="font-mono-tabular mt-1 w-full rounded-lg px-2.5 py-2 text-xs outline-none"
+                        style={{
+                          backgroundColor: "var(--bg-root)",
+                          border: "1px solid var(--border-strong)",
+                          color: "var(--text-1)",
+                        }}
+                      >
+                        {storedSessions.map((session) => (
+                          <option key={session.id} value={session.id}>
+                            {formatStoredSessionLabel(session)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
+
               {deleteMode === "older_than_days" && (
                 <label className="mt-2 block text-xs" style={{ color: "var(--text-2)" }}>
                   Remover registros com mais de (dias)
@@ -593,7 +652,7 @@ export function PrivacyPage({
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || (deleteMode === "session" && !effectiveSessionId)}
                 onClick={() => void handleConfirmDelete()}
                 className="btn-danger-outline rounded-lg px-4 py-2 text-xs font-semibold"
               >
