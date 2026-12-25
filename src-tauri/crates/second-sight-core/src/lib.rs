@@ -27,8 +27,9 @@ pub use domain::{
 };
 pub use error::{DomainError, ErrorCode};
 pub use policy::{
-    evaluate_policy, normalize_app_key, DefaultPolicyEngine, HardDenyCategory, HardDenyList,
-    PolicyConfig, PolicyDecision,
+    classify_app, evaluate_policy, normalize_app_key, AppClassification, DefaultPolicyEngine,
+    HardDenyCategory, HardDenyList, KnownSafeCatalog, PolicyConfig, PolicyDecision,
+    KNOWN_SAFE_APP_KEYS,
 };
 pub use sha256::{sha256, sha256_hex};
 pub use traits::{

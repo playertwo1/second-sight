@@ -20,7 +20,8 @@ use crate::domain::{
 };
 use crate::error::{DomainError, ErrorCode};
 use crate::policy::{
-    evaluate_policy, normalize_app_key, HardDenyList, PolicyConfig, PolicyDecision,
+    classify_app, evaluate_policy, normalize_app_key, AppClassification, PolicyConfig,
+    PolicyDecision,
 };
 use crate::traits::{ConsentService, PolicyEngine};
 
@@ -449,10 +450,18 @@ impl<C: MonotonicClock> ConsentManager<C> {
                     "aplicativo solicitado não pôde ser validado",
                 ));
             };
-            if HardDenyList::is_denied(&normalized) {
-                return Err(DomainError::denied_scope(
-                    "aplicativo pertencente a categoria bloqueada",
-                ));
+            match classify_app(&raw) {
+                AppClassification::HardDenied(_) => {
+                    return Err(DomainError::denied_scope(
+                        "aplicativo pertencente a categoria bloqueada",
+                    ));
+                }
+                AppClassification::Uncertain => {
+                    return Err(DomainError::denied_scope(
+                        "aplicativo com classificação incerta negado por padrão",
+                    ));
+                }
+                AppClassification::KnownSafe => {}
             }
             if !inner.policy.allows_normalized_key(&normalized) {
                 return Err(DomainError::denied_scope(
@@ -615,8 +624,27 @@ impl<C: MonotonicClock> ConsentManager<C> {
         session_id: Uuid,
     ) -> Result<SessionSnapshot, DomainError> {
         let mut inner = self.lock_inner()?;
+        let now = self.clock.now_ms();
+
         if let Some(cached) = inner.pause_cache.lookup(&request_id, &session_id)? {
-            return Ok(cached);
+            inner.ensure_policy_and_os_active(now)?;
+            if inner.snapshot.state == SessionState::Paused
+                && inner.snapshot.session_id == Some(session_id)
+            {
+                if now >= inner.snapshot.expires_at_ms {
+                    inner.transition_to_off(now, StopReason::Expired);
+                    return Err(DomainError::session_expired("sessão expirada"));
+                }
+                return Ok(cached);
+            }
+            if inner.snapshot.state == SessionState::ActiveMetadata {
+                return Err(DomainError::invalid_input(
+                    "request_id de pausa já consumido em transição anterior",
+                ));
+            }
+            return Err(DomainError::consent_required(
+                "sessão pausada não está mais vigente",
+            ));
         }
 
         if inner.snapshot.state != SessionState::ActiveMetadata {
@@ -630,7 +658,6 @@ impl<C: MonotonicClock> ConsentManager<C> {
             ));
         }
 
-        let now = self.clock.now_ms();
         if now >= inner.snapshot.expires_at_ms {
             inner.transition_to_off(now, StopReason::Expired);
             return Err(DomainError::session_expired("sessão expirada"));
@@ -723,7 +750,17 @@ impl<C: MonotonicClock> ConsentManager<C> {
         let mut inner = self.lock_inner()?;
         let params = (session_id, reason);
         if let Some(cached) = inner.stop_cache.lookup(&request_id, &params)? {
-            return Ok(cached);
+            if inner.has_live_session_or_preview() {
+                return Err(DomainError::invalid_input(
+                    "request_id de encerramento pertence a sessão anterior",
+                ));
+            }
+            if inner.snapshot.session_id != cached.session_id {
+                return Err(DomainError::invalid_input(
+                    "request_id de encerramento pertence a sessão anterior",
+                ));
+            }
+            return Ok(inner.snapshot.clone());
         }
 
         if !inner.has_live_session_or_preview() {
@@ -732,9 +769,14 @@ impl<C: MonotonicClock> ConsentManager<C> {
             ));
         }
 
-        if inner.snapshot.state != SessionState::ConsentPending
-            && inner.snapshot.session_id != Some(session_id)
-        {
+        if inner.snapshot.state == SessionState::ConsentPending {
+            let pending_id = inner.pending_preview.as_ref().map(|p| p.preview_id);
+            if !session_id.is_nil() && pending_id != Some(session_id) {
+                return Err(DomainError::invalid_input(
+                    "identificador de preview pendente divergente",
+                ));
+            }
+        } else if inner.snapshot.session_id != Some(session_id) {
             return Err(DomainError::invalid_input(
                 "identificador de sessão divergente",
             ));
@@ -825,7 +867,11 @@ impl<C: MonotonicClock> ConsentManager<C> {
             }
             OsLifecycleEvent::IndicatorFailed => {
                 inner.snapshot.os_flags.indicator_healthy = false;
+                let was_off = inner.snapshot.state == SessionState::Off;
                 inner.transition_to_safe_off(now, StopReason::IndicatorFailure);
+                if was_off {
+                    inner.snapshot.stop_reason = Some(StopReason::IndicatorFailure);
+                }
             }
             OsLifecycleEvent::IndicatorRecovered => {
                 inner.snapshot.os_flags.indicator_healthy = true;
@@ -833,7 +879,11 @@ impl<C: MonotonicClock> ConsentManager<C> {
             }
             OsLifecycleEvent::PolicyCorrupted => {
                 inner.policy_corrupted = true;
+                let was_off = inner.snapshot.state == SessionState::Off;
                 inner.transition_to_safe_off(now, StopReason::PolicyFailure);
+                if was_off {
+                    inner.snapshot.stop_reason = Some(StopReason::PolicyFailure);
+                }
             }
         }
 

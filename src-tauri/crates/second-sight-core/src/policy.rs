@@ -86,7 +86,11 @@ pub fn normalize_app_key(raw: &str) -> Option<String> {
     if !basename.is_ascii() {
         return None;
     }
-    if basename.contains(':') {
+    if basename.contains(':')
+        || basename.contains('~')
+        || basename.contains('(')
+        || basename.contains(')')
+    {
         return None;
     }
     if basename.ends_with('.') {
@@ -150,10 +154,13 @@ pub enum HardDenyCategory {
 
 const EXACT_BROWSER: &[&str] = &[
     "chrome",
+    "chrome64",
     "chromium",
     "msedge",
+    "msedgewebview2",
     "edge",
     "firefox",
+    "firefoxportable",
     "brave",
     "opera",
     "opera_gx",
@@ -161,7 +168,10 @@ const EXACT_BROWSER: &[&str] = &[
     "vivaldi",
     "safari",
     "arc",
+    "browser",
     "browser_bank_fixture",
+    "palemoon",
+    "seamonkey",
     "tor",
     "librewolf",
     "waterfox",
@@ -177,6 +187,8 @@ const EXACT_EMAIL: &[&str] = &[
     "mailbird",
     "emclient",
     "hxoutlook",
+    "proton-mail",
+    "protonmail",
 ];
 
 const EXACT_MESSAGING: &[&str] = &[
@@ -185,14 +197,21 @@ const EXACT_MESSAGING: &[&str] = &[
     "msteams",
     "slack",
     "discord",
+    "discordptb",
+    "discordcanary",
     "whatsapp",
     "telegram",
     "signal",
     "zoom",
     "skype",
+    "lync",
     "element",
     "mattermost",
     "webex",
+    "ciscocollabhost",
+    "wechat",
+    "viber",
+    "messenger",
 ];
 
 const EXACT_PASSWORD_MANAGER: &[&str] = &[
@@ -207,10 +226,14 @@ const EXACT_PASSWORD_MANAGER: &[&str] = &[
     "roboform",
     "nordpass",
     "protonpass",
+    "proton-pass",
+    "keeper",
+    "keeperpasswordmanager",
 ];
 
 const EXACT_FINANCE: &[&str] = &[
     "itau",
+    "itauaplicativo",
     "bradesco",
     "nubank",
     "santander",
@@ -221,11 +244,15 @@ const EXACT_FINANCE: &[&str] = &[
     "xp",
     "bank",
     "banco",
+    "bancodobrasil",
     "finances",
     "quicken",
+    "qw",
     "gnucash",
     "metatrader",
+    "terminal64",
     "profit",
+    "profitchart",
     "tryd",
 ];
 
@@ -234,11 +261,27 @@ const EXACT_SENSITIVE_TERMINAL: &[&str] = &[
     "pwsh",
     "cmd",
     "wsl",
+    "wslhost",
     "bash",
     "git-bash",
+    "mintty",
+    "sh",
+    "zsh",
+    "nu",
+    "fish",
     "wt",
     "windowsterminal",
+    "openconsole",
     "conhost",
+    "conemu",
+    "conemu64",
+    "alacritty",
+    "wezterm",
+    "wezterm-gui",
+    "hyper",
+    "tabby",
+    "ubuntu",
+    "securecrt",
     "ssh",
     "ssh-agent",
     "putty",
@@ -265,6 +308,8 @@ const EXACT_SENSITIVE_TERMINAL: &[&str] = &[
 const EXACT_VPN_CORPORATE: &[&str] = &[
     "vpn",
     "vpnui",
+    "vpnagent",
+    "csc_ui",
     "openvpn",
     "wireguard",
     "cisco",
@@ -272,10 +317,14 @@ const EXACT_VPN_CORPORATE: &[&str] = &[
     "forticlient",
     "globalprotect",
     "pangpa",
+    "pangps",
+    "zsatray",
     "tailscale",
     "tailscale-ipn",
     "zerotier",
     "citrix",
+    "cdviewer",
+    "selfservice",
     "wfica32",
     "vmware",
     "vmware-view",
@@ -289,16 +338,22 @@ const EXACT_VPN_CORPORATE: &[&str] = &[
 const EXACT_REMOTE_DESKTOP: &[&str] = &[
     "mstsc",
     "msrdc",
+    "msrdcw",
+    "quickassist",
+    "mremoteng",
+    "rdcman",
     "rdp",
     "anydesk",
     "teamviewer",
     "parsec",
     "rustdesk",
     "vncviewer",
+    "tvnviewer",
     "tightvnc",
     "realvnc",
     "nomachine",
     "splashtop",
+    "strwinclt",
     "moonlight",
 ];
 
@@ -310,6 +365,8 @@ const EXACT_ADMIN_TOOL: &[&str] = &[
     "services",
     "eventvwr",
     "perfmon",
+    "resmon",
+    "msconfig",
     "powershell_ise",
     "cmd_admin",
     "uac",
@@ -323,24 +380,37 @@ const EXACT_ADMIN_TOOL: &[&str] = &[
     "lusrmgr",
     "procexp",
     "procexp64",
+    "procexp64a",
     "procmon",
     "procmon64",
+    "procmon64a",
+    "systeminformer",
+    "processhacker",
+    "autoruns",
+    "autoruns64",
+    "psexec",
+    "psexec64",
     "wireshark",
 ];
 
 const SENSITIVE_PREFIXES: &[(&str, HardDenyCategory)] = &[
     ("browser_", HardDenyCategory::Browser),
-    ("chrome_", HardDenyCategory::Browser),
-    ("firefox_", HardDenyCategory::Browser),
+    ("chrome", HardDenyCategory::Browser),
+    ("firefox", HardDenyCategory::Browser),
+    ("msedge", HardDenyCategory::Browser),
     ("edge_", HardDenyCategory::Browser),
     ("email_", HardDenyCategory::Email),
     ("mail_", HardDenyCategory::Email),
+    ("discord", HardDenyCategory::Messaging),
     ("password_", HardDenyCategory::PasswordManager),
     ("keepass", HardDenyCategory::PasswordManager),
     ("bitwarden", HardDenyCategory::PasswordManager),
     ("1password", HardDenyCategory::PasswordManager),
     ("lastpass", HardDenyCategory::PasswordManager),
     ("dashlane", HardDenyCategory::PasswordManager),
+    ("proton", HardDenyCategory::PasswordManager),
+    ("itau", HardDenyCategory::Finance),
+    ("bancodo", HardDenyCategory::Finance),
     ("bank_", HardDenyCategory::Finance),
     ("banco_", HardDenyCategory::Finance),
     ("finance_", HardDenyCategory::Finance),
@@ -350,12 +420,16 @@ const SENSITIVE_PREFIXES: &[(&str, HardDenyCategory)] = &[
     ("anyconnect", HardDenyCategory::VpnCorporate),
     ("forticlient", HardDenyCategory::VpnCorporate),
     ("globalprotect", HardDenyCategory::VpnCorporate),
+    ("msrdc", HardDenyCategory::RemoteDesktop),
     ("rdp_", HardDenyCategory::RemoteDesktop),
     ("anydesk", HardDenyCategory::RemoteDesktop),
     ("teamviewer", HardDenyCategory::RemoteDesktop),
     ("admin_", HardDenyCategory::AdminTool),
-    ("powershell_ise", HardDenyCategory::AdminTool),
+    ("powershell", HardDenyCategory::AdminTool),
     ("cmd_admin", HardDenyCategory::AdminTool),
+    ("procexp", HardDenyCategory::AdminTool),
+    ("procmon", HardDenyCategory::AdminTool),
+    ("autoruns", HardDenyCategory::AdminTool),
     ("ssh_", HardDenyCategory::SensitiveTerminal),
     ("vault_", HardDenyCategory::SensitiveTerminal),
 ];
@@ -427,7 +501,10 @@ impl HardDenyList {
             return Some(category);
         }
 
-        for segment in folded.split([' ', '-', '_', '.']).filter(|s| !s.is_empty()) {
+        for segment in folded
+            .split([' ', '-', '_', '.', '~', '(', ')'])
+            .filter(|s| !s.is_empty())
+        {
             if let Some(category) = Self::classify_exact(segment) {
                 return Some(category);
             }
@@ -440,6 +517,89 @@ impl HardDenyList {
     #[must_use]
     pub fn is_denied(key: &str) -> bool {
         Self::classify(key).is_some()
+    }
+}
+
+/// Catálogo positivo de aplicativos explicitamente classificados como seguros
+/// para observação de metadados mínimos (`SPEC.md` §3.1, `ADR-003` item 4).
+///
+/// Qualquer aplicativo ausente deste catálogo é tratado como [`AppClassification::Uncertain`]
+/// e **negado por padrão** (*default deny*), impedindo que novos executáveis
+/// sensíveis contornem a [`HardDenyList`] mesmo quando adicionados à allowlist.
+pub const KNOWN_SAFE_APP_KEYS: &[&str] = &[
+    "editor",
+    "explorer",
+    "terminal_fixture",
+    "fixture_editor",
+    "fixture_explorer",
+    "fixture_notes",
+    "code",
+    "notepad",
+    "notepad++",
+    "devenv",
+    "idea64",
+    "clion64",
+    "rustrover64",
+    "rider64",
+    "pycharm64",
+    "webstorm64",
+    "goland64",
+    "zed",
+    "sublime_text",
+    "obsidian",
+    "figma",
+    "blender",
+    "winword",
+    "excel",
+    "powerpnt",
+    "calc",
+    "calculatorapp",
+    "mspaint",
+];
+
+/// Resultado da classificação fail-closed de um aplicativo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppClassification {
+    /// Aplicativo conhecido seguro e não bloqueado.
+    KnownSafe,
+    /// Aplicativo pertence a uma das 9 categorias de exclusão rígida (`AC28`).
+    HardDenied(HardDenyCategory),
+    /// Chave inválida, ambígua ou fora do catálogo positivo (`default deny`).
+    Uncertain,
+}
+
+/// Consulta ao catálogo positivo de aplicativos seguros (`ADR-003` item 4).
+pub struct KnownSafeCatalog;
+
+impl KnownSafeCatalog {
+    /// Indica se uma chave já normalizada pertence ao catálogo positivo.
+    #[must_use]
+    pub fn is_known_safe(normalized_key: &str) -> bool {
+        KNOWN_SAFE_APP_KEYS.contains(&normalized_key)
+    }
+}
+
+/// Classifica uma chave de aplicativo de forma fail-closed:
+/// 1. Se cair na [`HardDenyList`] (bruta ou normalizada), retorna [`AppClassification::HardDenied`].
+/// 2. Se `normalize_app_key` falhar, retorna [`AppClassification::Uncertain`].
+/// 3. Se constar no [`KnownSafeCatalog`], retorna [`AppClassification::KnownSafe`].
+/// 4. Caso contrário, retorna [`AppClassification::Uncertain`] (= bloqueado).
+#[must_use]
+pub fn classify_app(raw: &str) -> AppClassification {
+    if let Some(category) = HardDenyList::classify(raw) {
+        return AppClassification::HardDenied(category);
+    }
+    let Some(normalized) = normalize_app_key(raw) else {
+        return AppClassification::Uncertain;
+    };
+    if let Some(category) = HardDenyList::classify(&normalized) {
+        return AppClassification::HardDenied(category);
+    }
+    if KnownSafeCatalog::is_known_safe(&normalized) {
+        AppClassification::KnownSafe
+    } else {
+        AppClassification::Uncertain
     }
 }
 
@@ -619,7 +779,7 @@ pub fn evaluate_policy(
         };
     };
 
-    if HardDenyList::is_denied(&normalized) {
+    if classify_app(app_key) != AppClassification::KnownSafe {
         return PolicyDecision::Deny {
             reason: ErrorCode::DeniedScope,
         };

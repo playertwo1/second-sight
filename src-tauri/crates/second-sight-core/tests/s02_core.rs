@@ -1320,12 +1320,12 @@ fn obs6_and_obs7_preserve_end_metadata_clear_pending_and_expire_pending() {
     assert_eq!(stopped.ended_at_ms, Some(700));
     assert_eq!(stopped.stop_reason, Some(StopReason::UserStopped));
 
-    // Eventos subsequentes não sobrescrevem ended_at_ms/stop_reason da sessão encerrada.
+    // `ended_at_ms` da sessão encerrada é preservado; transição Off -> SafeOff registra o motivo real de SAFE_OFF (Obs 5).
     clock.advance_ms(300);
     let after_ind = mgr.handle_os_event(OsLifecycleEvent::IndicatorFailed);
     assert_eq!(after_ind.state, SessionState::SafeOff);
     assert_eq!(after_ind.ended_at_ms, Some(700));
-    assert_eq!(after_ind.stop_reason, Some(StopReason::UserStopped));
+    assert_eq!(after_ind.stop_reason, Some(StopReason::IndicatorFailure));
 
     let _ = mgr.handle_os_event(OsLifecycleEvent::IndicatorRecovered);
     mgr.reset_safe_off_to_off().unwrap();
@@ -1589,6 +1589,304 @@ fn obs5_static_scanner_mutation_detects_grouped_std_imports() {
     let mutated_top = "use std::{net::TcpStream, fs, process};\npub fn x() {}\n";
     let hits_top = find_forbidden_tokens(&extract_non_test_code(mutated_top));
     assert!(hits_top.contains(&"std::{"));
+}
+
+#[test]
+fn b2r_pause_and_stop_replay_check_live_state_and_pending_preview() {
+    let clock = Arc::new(FakeClock::new(1_000));
+    let mgr = ConsentManager::new(SharedFakeClock(Arc::clone(&clock)), default_policy());
+
+    // 1. pause(r1) -> resume(r2) -> pause(r1) deve falhar (nao devolver Ok(Paused) com coleta ativa)
+    let p1 = mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".to_owned()],
+            AllowedDurationMinutes::M30,
+        )
+        .unwrap();
+    let s1 = mgr.confirm(Uuid::new_v4(), p1.preview_id).unwrap();
+    let sid1 = s1.session_id.unwrap();
+    let r_pause = Uuid::new_v4();
+    assert_eq!(
+        mgr.pause(r_pause, sid1).unwrap().state,
+        SessionState::Paused
+    );
+    assert_eq!(
+        mgr.resume(Uuid::new_v4(), sid1).unwrap().state,
+        SessionState::ActiveMetadata
+    );
+    assert_eq!(
+        mgr.pause(r_pause, sid1).unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+    assert_eq!(mgr.snapshot().state, SessionState::ActiveMetadata);
+
+    // 2. pause(r2) -> SessionLock -> pause(r2) deve falhar com Locked (nao devolver Ok(Paused) em SafeOff)
+    let r_pause2 = Uuid::new_v4();
+    assert_eq!(
+        mgr.pause(r_pause2, sid1).unwrap().state,
+        SessionState::Paused
+    );
+    let _ = mgr.handle_os_event(OsLifecycleEvent::SessionLock);
+    assert_eq!(mgr.snapshot().state, SessionState::SafeOff);
+    assert_eq!(
+        mgr.pause(r_pause2, sid1).unwrap_err().code,
+        ErrorCode::Locked
+    );
+    let _ = mgr.handle_os_event(OsLifecycleEvent::SessionUnlock);
+    let _ = mgr.reset_safe_off_to_off().unwrap();
+
+    // 3. preview -> stop(r, nil) -> novo preview -> stop(r, nil) -> confirm -> stop(r, nil)
+    let _p2 = mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".to_owned()],
+            AllowedDurationMinutes::M30,
+        )
+        .unwrap();
+    let r_stop = Uuid::new_v4();
+    // UUID arbitrario divergente em ConsentPending deve ser rejeitado
+    assert_eq!(
+        mgr.stop(r_stop, Uuid::new_v4(), StopReason::UserStopped)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
+    assert_eq!(
+        mgr.stop(r_stop, Uuid::nil(), StopReason::UserStopped)
+            .unwrap()
+            .state,
+        SessionState::Off
+    );
+
+    let p3 = mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".to_owned()],
+            AllowedDurationMinutes::M30,
+        )
+        .unwrap();
+    assert_eq!(
+        mgr.stop(r_stop, Uuid::nil(), StopReason::UserStopped)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
+    assert_eq!(mgr.snapshot().state, SessionState::ConsentPending);
+
+    let s3 = mgr.confirm(Uuid::new_v4(), p3.preview_id).unwrap();
+    assert_eq!(
+        mgr.stop(r_stop, Uuid::nil(), StopReason::UserStopped)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
+    assert_eq!(mgr.snapshot().state, SessionState::ActiveMetadata);
+
+    // stop em preview pendente aceita preview_id explicito
+    let _ = mgr
+        .stop(
+            Uuid::new_v4(),
+            s3.session_id.unwrap(),
+            StopReason::UserStopped,
+        )
+        .unwrap();
+    let p4 = mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".to_owned()],
+            AllowedDurationMinutes::M15,
+        )
+        .unwrap();
+    assert_eq!(
+        mgr.stop(Uuid::new_v4(), p4.preview_id, StopReason::UserStopped)
+            .unwrap()
+            .state,
+        SessionState::Off
+    );
+}
+
+#[test]
+fn b3r_known_safe_catalog_and_all_residual_executables_denied_even_when_allowlisted() {
+    use second_sight_core::{classify_app, AppClassification};
+
+    let blocked_or_uncertain = [
+        // Terminal / shells
+        "mintty",
+        "OpenConsole",
+        "alacritty",
+        "wezterm-gui",
+        "ConEmu64",
+        "Hyper",
+        "Tabby",
+        "ubuntu",
+        "wslhost",
+        "sh",
+        "zsh",
+        "nu",
+        "SecureCRT",
+        // RDP
+        "msrdcw",
+        "quickassist",
+        "mRemoteNG",
+        "RDCMan",
+        "tvnviewer",
+        "strwinclt",
+        // VPN / corporativo
+        "csc_ui",
+        "vpnagent",
+        "PanGPS",
+        "ZSATray",
+        "CDViewer",
+        "SelfService",
+        // Mensageria
+        "CiscoCollabHost",
+        "DiscordPTB",
+        "DiscordCanary",
+        "lync",
+        "WeChat",
+        "Viber",
+        "Messenger",
+        // Senhas / e-mail
+        "Proton Pass",
+        "KeeperPasswordManager",
+        "Proton Mail",
+        // Financas
+        "itauaplicativo",
+        "BancodoBrasil",
+        "terminal64",
+        "profitchart",
+        "qw",
+        // Navegador
+        "browser",
+        "palemoon",
+        "seamonkey",
+        "msedgewebview2",
+        "chrome64",
+        "firefoxportable",
+        "chrome~1",
+        "chrome(1)",
+        // Admin
+        "procexp64a",
+        "Procmon64a",
+        "SystemInformer",
+        "ProcessHacker",
+        "autoruns64",
+        "psexec",
+        "msconfig",
+        "resmon",
+        // Apps desconhecidos (ADR-003 item 4: classificacao incerta = bloqueado)
+        "unknown_custom_app",
+        "new_bank_2027",
+    ];
+
+    // Coloca TODAS as chaves proibidas/incertas na propria allowlist (Obs 7)
+    let mut keys: BTreeSet<String> = blocked_or_uncertain
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    for safe in ["editor", "explorer", "terminal_fixture", "code", "notepad"] {
+        keys.insert(safe.to_owned());
+    }
+    let policy = PolicyConfig::new(keys);
+    let clock = Arc::new(FakeClock::new(1_000));
+    let mgr = ConsentManager::new(SharedFakeClock(Arc::clone(&clock)), policy);
+
+    let preview = mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec![
+                "editor".to_owned(),
+                "explorer".to_owned(),
+                "terminal_fixture".to_owned(),
+                "code".to_owned(),
+                "notepad".to_owned(),
+            ],
+            AllowedDurationMinutes::M30,
+        )
+        .unwrap();
+    let active = mgr.confirm(Uuid::new_v4(), preview.preview_id).unwrap();
+
+    for safe in ["editor", "explorer", "terminal_fixture", "code", "notepad"] {
+        assert_eq!(classify_app(safe), AppClassification::KnownSafe);
+        assert!(matches!(
+            mgr.can_observe(&active, safe, ConsentMode::Metadata, OsState::Active, 1_000),
+            PolicyDecision::Allow { .. }
+        ));
+    }
+
+    for candidate in blocked_or_uncertain {
+        assert_ne!(
+            classify_app(candidate),
+            AppClassification::KnownSafe,
+            "candidato {candidate} nunca deve ser KnownSafe"
+        );
+        assert_eq!(
+            mgr.can_observe(
+                &active,
+                candidate,
+                ConsentMode::Metadata,
+                OsState::Active,
+                1_000
+            ),
+            PolicyDecision::Deny {
+                reason: ErrorCode::DeniedScope
+            },
+            "candidato {candidate} deveria ser negado em can_observe"
+        );
+    }
+
+    // Encerra a sessão ativa para testar a rejeição imediata em `request_session`.
+    let _ = mgr
+        .stop(
+            Uuid::new_v4(),
+            active.session_id.unwrap(),
+            StopReason::UserStopped,
+        )
+        .unwrap();
+
+    for candidate in blocked_or_uncertain {
+        let err = mgr
+            .request_session(
+                Uuid::new_v4(),
+                ConsentMode::Metadata,
+                vec![candidate.to_owned()],
+                AllowedDurationMinutes::M15,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::DeniedScope, "candidato {candidate}");
+    }
+}
+
+#[test]
+fn obs5_indicator_failure_after_stop_records_safe_off_reason() {
+    let clock = Arc::new(FakeClock::new(1_000));
+    let mgr = ConsentManager::new(SharedFakeClock(Arc::clone(&clock)), default_policy());
+    let p = mgr
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".to_owned()],
+            AllowedDurationMinutes::M30,
+        )
+        .unwrap();
+    let s = mgr.confirm(Uuid::new_v4(), p.preview_id).unwrap();
+    let _ = mgr
+        .stop(
+            Uuid::new_v4(),
+            s.session_id.unwrap(),
+            StopReason::UserStopped,
+        )
+        .unwrap();
+    let after = mgr.handle_os_event(OsLifecycleEvent::IndicatorFailed);
+    assert_eq!(after.state, SessionState::SafeOff);
+    assert_eq!(after.stop_reason, Some(StopReason::IndicatorFailure));
+    assert!(!after.os_flags.indicator_healthy);
 }
 
 /// Helper para compartilhar `FakeClock` entre o teste e o `ConsentManager`.
