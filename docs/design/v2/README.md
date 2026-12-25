@@ -1,10 +1,10 @@
-# Second Sight · Galeria Visual Studio Graphite (12 Telas + 4 Etapas)
+# Second Sight · Galeria Visual Obsidian Mica (12 Telas + 4 Etapas)
 
 [Diretrizes de design](../../../design.md) · [Inventário funcional](../../TELAS.md) · [Referências originais preservadas](../../referencias/) · [Prancha Geral](prancha-v2.png)
 
-> Estética desktop nativa contida (**Studio Graphite**), desenhada para Windows 11 x64 (`Tauri v2 + Rust + React/TypeScript`): superfícies grafite neutras com filetes de `1 px`, alto contraste monocromático no CTA primário, layouts sob medida por tela e microinterações curtas e fluidas (`48 quadros · 3,6 s`). Cada **PNG (`1440×900`)** serve como referência estática para **`prefers-reduced-motion`**.
+> Estética desktop nativa **Obsidian Mica** para Windows 11 x64 (`Tauri v2 + Rust + React/TypeScript`): cartões com luz especular superior neutra, layouts Bento assimétricos, gráficos SVG sob medida (área, donut, swimlanes, dumbbell pareado, teclado mecânico tátil e sparklines de hardware) e animações fluidas a **20 FPS (`60 quadros · 3,0 s`)**. Cada **PNG (`1440×900`)** serve como referência estática para **`prefers-reduced-motion`**.
 
-![Prancha Geral Second Sight — Studio Graphite](prancha-v2.png)
+![Prancha Geral Second Sight — Obsidian Mica](prancha-v2.png)
 
 ---
 

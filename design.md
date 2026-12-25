@@ -1,6 +1,6 @@
-# Design System e Diretrizes Visuais — Second Sight (Studio Graphite)
+# Design System e Diretrizes Visuais — Second Sight (Obsidian Mica)
 
-Este documento estabelece o sistema visual do **Second Sight** para a implementação em **Tauri v2 + React + TypeScript + Tailwind CSS** no Windows 11 x64, fundamentado na §8 de [`docs/SPEC.md`](docs/SPEC.md) e refinado para uma estética desktop nativa contida (**Studio Graphite**), eliminando excessos decorativos, glows roxos e excesso de badges.
+Este documento estabelece o sistema visual do **Second Sight** para a implementação em **Tauri v2 + React + TypeScript + Tailwind CSS** no Windows 11 x64, fundamentado na §8 de [`docs/SPEC.md`](docs/SPEC.md) e refinado para uma estética desktop nativa de alta precisão (**Obsidian Mica**), com luz especular superior neutra (`inset 0 1px 0`), layouts Bento assimétricos, visualizações vetoriais ricas e microinterações a 20 FPS (`3,0 s` nos GIFs de referência).
 
 > As 12 telas originais da especificação permanecem preservadas em [`docs/referencias/`](docs/referencias/). As novas referências de alta fidelidade e animações fluidas de todas as 12 telas e 4 etapas estão em [`docs/design/v2/`](docs/design/v2/README.md).
 
