@@ -694,14 +694,18 @@ impl PolicyConfig {
         )
     }
 
-    /// Conjunto de `OpaqueAppId` efetivamente permitidos (exclui inválidos e `HardDenyList`).
+    /// Conjunto de `OpaqueAppId` efetivamente permitidos (exclui inválidos, `HardDenyList` e incertos fora de `KnownSafeCatalog`).
     #[must_use]
     pub fn allowed_app_ids(&self) -> BTreeSet<OpaqueAppId> {
         self.allowed_app_keys
             .iter()
-            .filter_map(|raw| normalize_app_key(raw))
-            .filter(|normalized| !HardDenyList::is_denied(normalized))
-            .map(|normalized| OpaqueAppId::from_normalized_key(&normalized))
+            .filter_map(|raw| {
+                if classify_app(raw) == AppClassification::KnownSafe {
+                    normalize_app_key(raw).map(|n| OpaqueAppId::from_normalized_key(&n))
+                } else {
+                    None
+                }
+            })
             .collect()
     }
 

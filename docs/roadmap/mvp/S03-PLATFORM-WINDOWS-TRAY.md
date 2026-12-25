@@ -1,6 +1,6 @@
 # S03 — Platform Windows e System Tray
 
-**Estado:** Não iniciada. **Checkpoint:** `CP3`. **PR:** `PR-02b`. **Índice:** [MVP](../MVP.md).
+**Estado:** Em andamento. **Checkpoint:** `CP3`. **PR:** `PR-02b`. **Índice:** [MVP](../MVP.md).
 
 **Resultado:** Sensor de metadados mínimos no Windows 11, corte automático em lock/sleep/logoff/crash, single-instance por usuário e indicador persistente na bandeja (`System Tray`) com pausa `p95 ≤ 1 s`.
 

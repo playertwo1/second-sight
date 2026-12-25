@@ -9,7 +9,7 @@
 
 | Etapa | Escopo | Fatias / Checkpoints | Estado | Índice |
 |---|---|---|---|---|
-| **MVP 1.0 (Metadados)** | F0 a F4 (`PR-01` a `PR-09`) — treinador local sem visão/nuvem | `S00`–`S10` (`CP0`–`CP10`) | Em andamento (Onda 0 concluída: `CP0` + `CP1`) | [docs/roadmap/MVP.md](docs/roadmap/MVP.md) |
+| **MVP 1.0 (Metadados)** | F0 a F4 (`PR-01` a `PR-09`) — treinador local sem visão/nuvem | `S00`–`S10` (`CP0`–`CP10`) | Em andamento (`CP0`–`CP2` concluídos; Onda 1B em execução) | [docs/roadmap/MVP.md](docs/roadmap/MVP.md) |
 | **Spike Visual (Gate)** | `PR-10` — captura one-shot só em fixture, feature flag `OFF` | `S11` (`CP11`) | Condicional a `CP10` | [docs/roadmap/mvp/S11-SPIKE-VISUAL.md](docs/roadmap/mvp/S11-SPIKE-VISUAL.md) |
 | **Pós-MVP** | Perfis, IA local opcional (Ollama/`ort`), Lúmen/Segundamente/Command | Fora desta etapa | Condicional a `CP10` | [`docs/SPEC.md` §§2, 11, 13](docs/SPEC.md) |
 

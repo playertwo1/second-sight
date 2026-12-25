@@ -1,6 +1,6 @@
 # S02 — Core: Consentimento e PolicyEngine Fail-Closed
 
-**Estado:** Em auditoria `CP2` (Onda 1A). **Checkpoint:** `CP2`. **PR:** `PR-02a`. **Índice:** [MVP](../MVP.md).
+**Estado:** Concluída (`CP2` = `PASS` em auditoria v3 em 25/12/2026; revisão humana pendente conforme `AGENTS.md`). **Checkpoint:** `CP2`. **PR:** `PR-02a`. **Índice:** [MVP](../MVP.md).
 
 **Resultado:** Domínio completo, `ConsentManager`, `PolicyEngine` fail-closed e contratos de erro discriminados implementados e provados em `second-sight-core`.
 
@@ -19,8 +19,10 @@
 - `S03` e `S04` desbloqueadas em paralelo a partir dos traits congelados.
 - Nenhum acesso direto a rede, filesystem irrestrito ou APIs de captura visual dentro de `second-sight-core`.
 
-## Evidências (`CP2` — aguardando reauditoria v3 `claude-opus-5-6` high)
-- Commits integrados: `a5b1da9` (implementação inicial S02), `66014e4` (correções `B1–B4` + obs `1–8` pós-v1) e fechamento `B2-R`/`B3-R` pós-v2.
+## Evidências (`CP2` — aprovado na auditoria v3 `claude-opus-5-6` high)
+- Commits integrados: `a5b1da9` (implementação inicial S02), `66014e4` (`B1–B4` + obs `1–8`), `b0e7e10` (`B2-R`/`B3-R` — veredito **`APROVADO`** com sonda de 7 regressões + fuzzing 4.000×60 + 520 variantes de bypass).
+- `PolicyConfig::allowed_app_ids()` ajustado pós-auditoria para filtrar por `classify_app(raw) == AppClassification::KnownSafe` (obs 1 da v3).
+- Nota de governança (`AGENTS.md`): revisão humana explícita sobre `PolicyEngine`, `KnownSafeCatalog` (incluindo IDEs com terminal integrado e fixtures de teste) e `ConsentManager` registrada como pendente para aprovação do proprietário.
 - Catálogo positivo + blocklist (`SPEC.md` §3.1, `ADR-003` item 4): `HardDenyList` ampliada com prefixos inequívocos e `KnownSafeCatalog` (`classify_app`: classificação incerta = bloqueado por padrão). `terminal_fixture` mantido permitido; shells genéricos bloqueados.
 - Replay idempotente: `pause` e `stop` revalidam estado vigente e `stop` em `ConsentPending` valida `preview_id` (ou `Uuid::nil()`).
 - Módulos em `second-sight-core/src/`: `error.rs`, `sha256.rs`, `domain.rs`, `policy.rs`, `consent.rs`, `traits.rs`, `lib.rs` (`RunId` preservado) e `tests/s02_core.rs`.

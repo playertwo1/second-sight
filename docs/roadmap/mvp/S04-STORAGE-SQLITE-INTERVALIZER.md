@@ -1,6 +1,6 @@
 # S04 — Storage SQLite WAL, Intervalizer e Retenção
 
-**Estado:** Não iniciada. **Checkpoint:** `CP4`. **PR:** `PR-03`. **Índice:** [MVP](../MVP.md).
+**Estado:** Em andamento. **Checkpoint:** `CP4`. **PR:** `PR-03`. **Índice:** [MVP](../MVP.md).
 
 **Resultado:** Banco SQLite local (18 tabelas §9) em WAL com ACL do usuário, `Intervalizer` sem sobreposição, política de retenção, exclusão transacional em cascata e backup/restore opt-in.
 
