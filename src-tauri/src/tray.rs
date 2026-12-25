@@ -71,6 +71,9 @@ pub fn build_tray(app: &AppHandle) -> Result<(), tauri::Error> {
 /// bandeja ausente, força `SAFE_OFF` (`AC06`) e retorna `false`.
 pub fn refresh_tray(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
+    if state.is_quitting() {
+        return false;
+    }
     let status = state.compute_tray_status();
 
     let Some(tray) = app.tray_by_id(TRAY_ID) else {

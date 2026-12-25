@@ -55,7 +55,17 @@ pub fn session_confirm(
 ) -> Result<SessionSnapshot, DomainError> {
     let req_id = parse_uuid(&request_id, "request_id")?;
     let prev_id = parse_uuid(&preview_id, "preview_id")?;
+    if !state.is_listener_healthy() {
+        state.ensure_session_listener()?;
+    }
     let _ = state.consent.confirm(req_id, prev_id)?;
+    if !state.is_listener_healthy() {
+        let _ = state.consent.force_safe_off(StopReason::SensorError);
+        let _ = tray::refresh_tray(&app);
+        return Err(DomainError::policy_unavailable(
+            "listener de eventos do sistema indisponível; sessão encerrada em SAFE_OFF",
+        ));
+    }
     if !tray::refresh_tray(&app) {
         return Err(DomainError::policy_unavailable(
             "falha ao atualizar indicador persistente na bandeja; sessão encerrada em SAFE_OFF",
@@ -89,7 +99,17 @@ pub fn session_resume(
 ) -> Result<SessionSnapshot, DomainError> {
     let req_id = parse_uuid(&request_id, "request_id")?;
     let sess_id = parse_uuid(&session_id, "session_id")?;
+    if !state.is_listener_healthy() {
+        state.ensure_session_listener()?;
+    }
     let _ = state.consent.resume(req_id, sess_id)?;
+    if !state.is_listener_healthy() {
+        let _ = state.consent.force_safe_off(StopReason::SensorError);
+        let _ = tray::refresh_tray(&app);
+        return Err(DomainError::policy_unavailable(
+            "listener de eventos do sistema indisponível; sessão encerrada em SAFE_OFF",
+        ));
+    }
     if !tray::refresh_tray(&app) {
         return Err(DomainError::policy_unavailable(
             "falha ao atualizar indicador persistente na bandeja; sessão encerrada em SAFE_OFF",
@@ -122,6 +142,7 @@ pub fn session_reset_safe_off(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SessionSnapshot, DomainError> {
+    state.ensure_session_listener()?;
     let _ = state.consent.reset_safe_off_to_off()?;
     let _ = tray::refresh_tray(&app);
     Ok(state.consent.snapshot())

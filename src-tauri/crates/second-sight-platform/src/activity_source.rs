@@ -7,6 +7,7 @@
 //! - Apps bloqueados (ou sem janela acessível) geram lacuna anônima (`Unobserved` / `Gap`, `app_id: None`).
 //! - Falha de API do sensor aciona `force_safe_off(StopReason::SensorError)` sem elevar privilégios (`AC20`).
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -17,6 +18,7 @@ use second_sight_core::{
     PolicyEngine, SessionSnapshot, SessionState, StopReason, DEFAULT_IDLE_THRESHOLD_MS,
     SCHEMA_VERSION,
 };
+use uuid::Uuid;
 
 use crate::sensor::{PlatformError, SensorReader};
 
@@ -26,6 +28,9 @@ pub struct WindowsActivitySource<C: MonotonicClock> {
     sensor: Arc<dyn SensorReader + Send + Sync>,
     idle_threshold_ms: u64,
     clock: Arc<dyn MonotonicClock>,
+    /// `(session_id, origin_ms, last_rel_end_ms)` para emitir intervalos relativos
+    /// e estritamente monotônicos (`end_ms > start_ms`, `SPEC.md` §9).
+    session_timeline: Mutex<Option<(Uuid, u64, u64)>>,
 }
 
 impl<C: MonotonicClock> WindowsActivitySource<C> {
@@ -42,6 +47,7 @@ impl<C: MonotonicClock> WindowsActivitySource<C> {
             sensor,
             idle_threshold_ms,
             clock,
+            session_timeline: Mutex::new(None),
         }
     }
 
@@ -71,6 +77,33 @@ impl<C: MonotonicClock> WindowsActivitySource<C> {
             && live.policy_scope_sha256 == snapshot.policy_scope_sha256
             && now_ms < live.expires_at_ms
             && self.consent.is_policy_healthy()
+    }
+
+    fn next_interval(
+        &self,
+        session_id: Uuid,
+        started_at_ms: Option<u64>,
+        now_ms: u64,
+    ) -> (u64, u64) {
+        let mut tracker = self
+            .session_timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (origin_ms, last_rel_end_ms) = match *tracker {
+            Some((tracked_id, origin, last_end)) if tracked_id == session_id => (origin, last_end),
+            _ => {
+                let origin = match started_at_ms {
+                    Some(s) if s > 0 => s.min(now_ms),
+                    _ => now_ms,
+                };
+                (origin, 0)
+            }
+        };
+        let rel_now = now_ms.saturating_sub(origin_ms);
+        let start_ms = last_rel_end_ms;
+        let end_ms = rel_now.max(start_ms.saturating_add(1));
+        *tracker = Some((session_id, origin_ms, end_ms));
+        (start_ms, end_ms)
     }
 }
 
@@ -139,14 +172,16 @@ impl<C: MonotonicClock> ActivitySource for WindowsActivitySource<C> {
                         } else {
                             ObservationQuality::Observed
                         };
+                        let (start_ms, end_ms) =
+                            self.next_interval(session_id, snapshot.started_at_ms, now_ms);
                         Ok(Some(MinimumActivityEvent {
                             schema_version: SCHEMA_VERSION,
                             session_id,
                             consent_id,
                             app_id: Some(app_id),
                             state,
-                            start_ms: now_ms,
-                            end_ms: now_ms,
+                            start_ms,
+                            end_ms,
                             quality,
                         }))
                     }
@@ -154,14 +189,16 @@ impl<C: MonotonicClock> ActivitySource for WindowsActivitySource<C> {
                         reason: ErrorCode::DeniedScope,
                     } => {
                         // App bloqueado ou incerto gera lacuna anônima sem identidade (AC02/AC07).
+                        let (start_ms, end_ms) =
+                            self.next_interval(session_id, snapshot.started_at_ms, now_ms);
                         Ok(Some(MinimumActivityEvent {
                             schema_version: SCHEMA_VERSION,
                             session_id,
                             consent_id,
                             app_id: None,
                             state: ActivityState::Unobserved,
-                            start_ms: now_ms,
-                            end_ms: now_ms,
+                            start_ms,
+                            end_ms,
                             quality: ObservationQuality::Gap,
                         }))
                     }
@@ -173,14 +210,16 @@ impl<C: MonotonicClock> ActivitySource for WindowsActivitySource<C> {
                 if !self.is_live_and_active(snapshot, now_ms) {
                     return Ok(None);
                 }
+                let (start_ms, end_ms) =
+                    self.next_interval(session_id, snapshot.started_at_ms, now_ms);
                 Ok(Some(MinimumActivityEvent {
                     schema_version: SCHEMA_VERSION,
                     session_id,
                     consent_id,
                     app_id: None,
                     state: ActivityState::Unobserved,
-                    start_ms: now_ms,
-                    end_ms: now_ms,
+                    start_ms,
+                    end_ms,
                     quality: ObservationQuality::Gap,
                 }))
             }
@@ -223,12 +262,21 @@ impl ActivitySampler {
                     let snapshot = consent.snapshot();
                     if snapshot.state == SessionState::ActiveMetadata {
                         if let Ok(Some(event)) = source.read(&snapshot) {
-                            let still_running = lock.lock().map(|g| !*g).unwrap_or(false);
-                            // Reconfirma estado e cancelamento antes de despachar o evento (AC04).
-                            if still_running
-                                && consent.snapshot().state == SessionState::ActiveMetadata
-                            {
-                                on_event(event);
+                            let event_session_id = event.session_id;
+                            // `catch_unwind` envolve a barreira inteira para que eventual pânico em
+                            // `on_event` libere `event_gate.read()` antes de `force_safe_off` (sem deadlock).
+                            let panicked = catch_unwind(AssertUnwindSafe(|| {
+                                let _ = consent.dispatch_if_active(event_session_id, || {
+                                    let still_running = lock.lock().map(|g| !*g).unwrap_or(false);
+                                    if still_running {
+                                        on_event(event);
+                                    }
+                                });
+                            }))
+                            .is_err();
+                            if panicked {
+                                let _ = consent.force_safe_off(StopReason::SensorError);
+                                break;
                             }
                         }
                     }

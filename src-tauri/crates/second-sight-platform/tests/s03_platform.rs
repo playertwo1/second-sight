@@ -475,3 +475,226 @@ fn decodes_wts_reconnect_messages_and_maps_all_lifecycle_events() {
         assert_eq!(to_lifecycle_event(os_ev), lifecycle_ev);
     }
 }
+
+#[test]
+fn b3_activity_sampler_emits_relative_monotonic_non_empty_intervals() {
+    let (clock, consent, snap1) = setup_active_session(&["editor"]);
+    let session1_id = snap1.session_id.expect("session1_id");
+    let sensor = Arc::new(MockSensor::new(Some("editor.exe"), 500));
+    let source = Arc::new(WindowsActivitySource::with_default_idle(
+        Arc::clone(&consent),
+        Arc::clone(&sensor) as Arc<dyn SensorReader + Send + Sync>,
+        Arc::new(SharedFakeClock(Arc::clone(&clock))),
+    ));
+
+    // Coleta direta com mesmo timestamp e avanço de relógio (inclusive Gap).
+    let e0 = source.read(&snap1).expect("read 0").expect("ev 0");
+    let e1 = source.read(&snap1).expect("read 1").expect("ev 1");
+    clock.advance_ms(250);
+    sensor.set_app(None);
+    let e2 = source.read(&snap1).expect("read 2").expect("ev 2");
+    clock.advance_ms(100);
+    sensor.set_app(Some("editor.exe"));
+    let e3 = source.read(&snap1).expect("read 3").expect("ev 3");
+
+    assert_eq!(e0.start_ms, 0);
+    assert!(e0.end_ms > e0.start_ms);
+    assert_eq!(e1.start_ms, e0.end_ms);
+    assert!(e1.end_ms > e1.start_ms);
+    assert_eq!(e2.start_ms, e1.end_ms);
+    assert!(e2.end_ms > e2.start_ms);
+    assert_eq!(e2.state, ActivityState::Unobserved);
+    assert_eq!(e3.start_ms, e2.end_ms);
+    assert!(e3.end_ms > e3.start_ms);
+
+    // Via ActivitySampler real na mesma sessão.
+    let sampled = Arc::new(Mutex::new(Vec::<MinimumActivityEvent>::new()));
+    let sampled_cb = Arc::clone(&sampled);
+    let mut sampler = ActivitySampler::start(
+        Arc::clone(&source),
+        Arc::clone(&consent),
+        Duration::from_micros(200),
+        move |ev| {
+            sampled_cb.lock().expect("lock sampled").push(ev);
+        },
+    )
+    .expect("sampler start");
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while sampled.lock().expect("lock sampled").len() < 4 {
+        assert!(Instant::now() < deadline, "sampler não emitiu 4 eventos");
+        thread::sleep(Duration::from_micros(200));
+    }
+    let _ = consent
+        .stop(Uuid::new_v4(), session1_id, StopReason::UserStopped)
+        .expect("stop session 1");
+    sampler.stop();
+
+    let events = sampled.lock().expect("lock sampled").clone();
+    let mut prev_end = e3.end_ms;
+    for ev in &events {
+        assert_eq!(ev.session_id, session1_id);
+        assert!(ev.end_ms > ev.start_ms, "end_ms deve ser > start_ms");
+        assert!(
+            ev.start_ms >= prev_end,
+            "start_ms deve ser monotônico: {} < {}",
+            ev.start_ms,
+            prev_end
+        );
+        prev_end = ev.end_ms;
+    }
+
+    // Nova sessão deve reiniciar a linha do tempo em 0.
+    clock.advance_ms(5_000);
+    let preview2 = consent
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor".to_owned()],
+            AllowedDurationMinutes::M30,
+        )
+        .expect("request session 2");
+    let snap2 = consent
+        .confirm(Uuid::new_v4(), preview2.preview_id)
+        .expect("confirm session 2");
+    let ev_s2 = source.read(&snap2).expect("read s2").expect("ev session 2");
+    assert_eq!(ev_s2.session_id, snap2.session_id.expect("session2_id"));
+    assert_eq!(ev_s2.start_ms, 0);
+    assert!(ev_s2.end_ms > ev_s2.start_ms);
+}
+
+#[test]
+fn b6_event_gate_stress_zero_callbacks_outside_active_or_wrong_session() {
+    let (clock, consent, _snap) = setup_active_session(&["editor"]);
+    let sensor = Arc::new(MockSensor::new(Some("editor.exe"), 100));
+    let source = Arc::new(WindowsActivitySource::with_default_idle(
+        Arc::clone(&consent),
+        Arc::clone(&sensor) as Arc<dyn SensorReader + Send + Sync>,
+        Arc::new(SharedFakeClock(Arc::clone(&clock))),
+    ));
+
+    let consent_cb = Arc::clone(&consent);
+    let violations = Arc::new(AtomicU64::new(0));
+    let violations_cb = Arc::clone(&violations);
+    let count = Arc::new(AtomicU64::new(0));
+    let count_cb = Arc::clone(&count);
+
+    let mut sampler = ActivitySampler::start(
+        Arc::clone(&source),
+        Arc::clone(&consent),
+        Duration::ZERO,
+        move |ev| {
+            let live = consent_cb.snapshot();
+            if live.state != SessionState::ActiveMetadata || live.session_id != Some(ev.session_id)
+            {
+                violations_cb.fetch_add(1, Ordering::SeqCst);
+            }
+            // Segura o callback brevemente para estressar a barreira `event_gate`.
+            thread::sleep(Duration::from_micros(50));
+            count_cb.fetch_add(1, Ordering::SeqCst);
+        },
+    )
+    .expect("sampler start");
+
+    for _ in 0..40 {
+        let before = count.load(Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while count.load(Ordering::SeqCst) == before {
+            assert!(
+                Instant::now() < deadline,
+                "sampler não emitiu enquanto ativo"
+            );
+            thread::yield_now();
+        }
+
+        let session_id = consent.snapshot().session_id.expect("session_id ativo");
+        let _ = consent
+            .pause(Uuid::new_v4(), session_id)
+            .expect("pause deve suceder");
+        let at_pause = count.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(2));
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            at_pause,
+            "event_gate deve drenar callbacks antes de pause retornar"
+        );
+
+        let _ = consent
+            .resume(Uuid::new_v4(), session_id)
+            .expect("resume deve suceder");
+        let before_stop = count.load(Ordering::SeqCst);
+        let stop_deadline = Instant::now() + Duration::from_secs(1);
+        while count.load(Ordering::SeqCst) == before_stop {
+            assert!(
+                Instant::now() < stop_deadline,
+                "sampler não emitiu após resume"
+            );
+            thread::yield_now();
+        }
+
+        let _ = consent
+            .stop(Uuid::new_v4(), session_id, StopReason::UserStopped)
+            .expect("stop deve suceder");
+        let at_stop = count.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(2));
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            at_stop,
+            "event_gate deve drenar callbacks antes de stop retornar"
+        );
+
+        let preview = consent
+            .request_session(
+                Uuid::new_v4(),
+                ConsentMode::Metadata,
+                vec!["editor".to_owned()],
+                AllowedDurationMinutes::M30,
+            )
+            .expect("novo request_session");
+        let _ = consent
+            .confirm(Uuid::new_v4(), preview.preview_id)
+            .expect("novo confirm");
+    }
+
+    sampler.stop();
+    assert_eq!(
+        violations.load(Ordering::SeqCst),
+        0,
+        "nenhum callback pode iniciar fora de ActiveMetadata ou com session_id divergente"
+    );
+}
+
+#[test]
+fn b6_panic_in_on_event_forces_safe_off_without_deadlock() {
+    let (clock, consent, _snap) = setup_active_session(&["editor"]);
+    let sensor = Arc::new(MockSensor::new(Some("editor.exe"), 100));
+    let source = Arc::new(WindowsActivitySource::with_default_idle(
+        Arc::clone(&consent),
+        Arc::clone(&sensor) as Arc<dyn SensorReader + Send + Sync>,
+        Arc::new(SharedFakeClock(clock)),
+    ));
+
+    let mut sampler = ActivitySampler::start(
+        source,
+        Arc::clone(&consent),
+        Duration::from_micros(200),
+        |_ev| {
+            panic!("pânico simulado em on_event");
+        },
+    )
+    .expect("sampler start");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while consent.snapshot().state != SessionState::SafeOff {
+        assert!(
+            Instant::now() < deadline,
+            "pânico em on_event deve forçar SAFE_OFF"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let snap = consent.snapshot();
+    assert_eq!(snap.state, SessionState::SafeOff);
+    assert_eq!(snap.stop_reason, Some(StopReason::SensorError));
+    sampler.stop();
+}
