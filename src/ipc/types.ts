@@ -25,7 +25,21 @@ export type StopReason =
   | "crash_recovered"
   | "scope_changed";
 
-export type AllowedDurationMinutes = 15 | 30 | 60 | 90;
+export type AllowedDurationMinutes = "M15" | "M30" | "M60" | "M90";
+
+export type AllowedDurationValue = 15 | 30 | 60 | 90;
+
+export type ErrorCode =
+  | "CONSENT_REQUIRED"
+  | "SESSION_EXPIRED"
+  | "DENIED_SCOPE"
+  | "UNSUPPORTED"
+  | "LOCKED"
+  | "POLICY_UNAVAILABLE"
+  | "STORAGE_FULL"
+  | "MODEL_UNAVAILABLE"
+  | "INVALID_INPUT"
+  | "CANCELED";
 
 export type ScreenId = "onboarding" | "dashboard" | "session" | "activity";
 
@@ -52,7 +66,7 @@ export interface ConsentPreview {
   policy_scope_sha256: string;
   mode: ConsentMode;
   allowed_app_ids: string[];
-  duration: AllowedDurationMinutes | string;
+  duration: AllowedDurationMinutes;
   requested_at_ms: number;
   expires_at_ms: number;
 }
@@ -110,7 +124,7 @@ export interface IntervalDto {
 }
 
 export interface DomainErrorDto {
-  code: string;
+  code: ErrorCode;
   message: string;
 }
 
@@ -118,7 +132,7 @@ export interface SessionRequestArgs {
   requestId: string;
   mode: ConsentMode;
   appKeys: string[];
-  durationMinutes: AllowedDurationMinutes;
+  durationMinutes: AllowedDurationValue | AllowedDurationMinutes;
 }
 
 export interface SessionConfirmArgs {

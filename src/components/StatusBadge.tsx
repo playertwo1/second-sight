@@ -3,12 +3,21 @@ import type { SessionState } from "../ipc/types";
 
 interface StatusBadgeProps {
   state: SessionState;
+  unknown?: boolean;
   compact?: boolean;
   testId?: string;
 }
 
-export function StatusBadge({ state, compact = false, testId }: StatusBadgeProps) {
-  const meta = sessionStateMeta(state);
+export function StatusBadge({ state, unknown = false, compact = false, testId }: StatusBadgeProps) {
+  const meta = unknown
+    ? {
+        label: "Estado desconhecido — Backend indisponível",
+        shortLabel: "Desconhecido",
+        dotColor: "var(--danger)",
+        bgColor: "var(--danger-soft)",
+        textColor: "var(--danger)",
+      }
+    : sessionStateMeta(state);
   return (
     <span
       data-testid={testId}
@@ -16,7 +25,7 @@ export function StatusBadge({ state, compact = false, testId }: StatusBadgeProps
       style={{
         backgroundColor: meta.bgColor,
         color: meta.textColor,
-        borderColor: "var(--border-strong)",
+        borderColor: unknown ? "rgba(229, 107, 111, 0.4)" : "var(--border-strong)",
       }}
     >
       <span
