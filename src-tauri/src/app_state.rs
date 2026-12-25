@@ -14,6 +14,7 @@ use second_sight_core::{
     SessionState, StopReason, SystemMonotonicClock, KNOWN_SAFE_APP_KEYS,
 };
 use second_sight_platform::{to_lifecycle_event, SessionEventListener};
+use second_sight_storage::Storage;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -164,6 +165,7 @@ pub struct TrayStatusDto {
 pub struct AppState {
     pub consent: Arc<ConsentManager<SharedClock>>,
     pub clock: Arc<SystemMonotonicClock>,
+    pub storage: Arc<Storage>,
     listener: Arc<Mutex<ListenerSlot>>,
     listener_healthy: Arc<AtomicBool>,
     on_event_cb: Mutex<Option<SessionEventCallback>>,
@@ -200,10 +202,13 @@ impl AppState {
             .collect();
         let policy = PolicyConfig::new(allowed_keys);
         let consent = Arc::new(ConsentManager::new(shared_clock, policy));
+        let storage =
+            Arc::new(Storage::open_in_memory().expect("falha ao inicializar armazenamento local"));
 
         Self {
             consent,
             clock,
+            storage,
             listener: Arc::new(Mutex::new(ListenerSlot {
                 generation: 0,
                 listener: None,

@@ -1,0 +1,296 @@
+import type { ReactNode } from "react";
+import { formatCountdown, sessionStateMeta } from "./format";
+import { StatusBadge } from "./StatusBadge";
+import type { ScreenId, SessionSnapshot, TrayStatusDto } from "../ipc/types";
+
+interface NavItem {
+  id: ScreenId;
+  code: string;
+  label: string;
+}
+
+const ACTIVE_NAV_ITEMS: NavItem[] = [
+  { id: "onboarding", code: "01", label: "Onboarding" },
+  { id: "dashboard", code: "02", label: "Visão geral" },
+  { id: "session", code: "03", label: "Nova sessão" },
+  { id: "activity", code: "04", label: "Atividade" },
+];
+
+const UPCOMING_NAV_ITEMS: Array<{ code: string; label: string; milestone: string }> = [
+  { code: "05", label: "Oportunidades", milestone: "S08" },
+  { code: "06", label: "Revisão", milestone: "S08" },
+  { code: "07", label: "Atalhos", milestone: "S08" },
+  { code: "08", label: "Automações", milestone: "S08" },
+  { code: "09", label: "Relatórios", milestone: "S08" },
+  { code: "10", label: "Privacidade", milestone: "S09" },
+  { code: "11", label: "Ajustes", milestone: "S09" },
+];
+
+interface AppShellProps {
+  activeScreen: ScreenId;
+  snapshot: SessionSnapshot;
+  trayStatus: TrayStatusDto;
+  isPreviewFallback: boolean;
+  busyAction: boolean;
+  onNavigate: (screen: ScreenId) => void;
+  onOpenPalette: () => void;
+  onPause: () => void;
+  onResume: () => void;
+  onStop: () => void;
+  onResetSafeOff: () => void;
+  children: ReactNode;
+}
+
+export function AppShell({
+  activeScreen,
+  snapshot,
+  trayStatus,
+  isPreviewFallback,
+  busyAction,
+  onNavigate,
+  onOpenPalette,
+  onPause,
+  onResume,
+  onStop,
+  onResetSafeOff,
+  children,
+}: AppShellProps) {
+  const meta = sessionStateMeta(snapshot.state);
+  const canPause = snapshot.state === "ACTIVE_METADATA";
+  const canResume = snapshot.state === "PAUSED";
+  const canStop =
+    snapshot.state === "ACTIVE_METADATA" ||
+    snapshot.state === "PAUSED" ||
+    snapshot.state === "CONSENT_PENDING";
+  const isSafeOff = snapshot.state === "SAFE_OFF";
+
+  return (
+    <div className="flex min-h-screen w-full flex-col" style={{ backgroundColor: "var(--bg-root)" }}>
+      {/* Barra superior estilo Windows 11 Obsidian Mica */}
+      <header
+        className="flex h-12 shrink-0 items-center justify-between gap-4 px-4"
+        style={{
+          backgroundColor: "var(--bg-sidebar)",
+          borderBottom: "1px solid var(--border)",
+        }}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            aria-hidden="true"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-xs font-bold"
+            style={{
+              backgroundColor: "var(--bg-surface-2)",
+              border: "1px solid var(--border-strong)",
+              color: "var(--accent)",
+            }}
+          >
+            SS
+          </div>
+          <div className="min-w-0">
+            <p className="font-display truncate text-sm font-semibold leading-none" style={{ color: "var(--text-1)" }}>
+              Second Sight
+            </p>
+            <p className="mt-0.5 truncate text-[11px]" style={{ color: "var(--text-3)" }}>
+              Local-first · Somente metadados
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onOpenPalette}
+            className="btn-secondary flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs"
+            aria-label="Abrir busca rápida (Ctrl+K)"
+          >
+            <span style={{ color: "var(--text-2)" }}>Buscar ou ir para…</span>
+            <kbd
+              className="font-mono-tabular rounded border px-1.5 py-0.5 text-[10px]"
+              style={{ borderColor: "var(--border-strong)", color: "var(--text-3)" }}
+            >
+              Ctrl K
+            </kbd>
+          </button>
+
+          <StatusBadge state={snapshot.state} compact testId="topbar-state-badge" />
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        {/* Sidebar fixa (228px em desktop) */}
+        <aside
+          aria-label="Navegação principal"
+          className="mica-sidebar flex w-full shrink-0 flex-col justify-between p-3 md:w-[228px]"
+        >
+          <div className="space-y-5">
+            <nav aria-label="Telas disponíveis">
+              <p
+                className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider"
+                style={{ color: "var(--text-3)" }}
+              >
+                Núcleo · Onda 2
+              </p>
+              <ul className="space-y-0.5">
+                {ACTIVE_NAV_ITEMS.map((item) => {
+                  const isActive = activeScreen === item.id;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(item.id)}
+                        aria-current={isActive ? "page" : undefined}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors"
+                        style={{
+                          backgroundColor: isActive ? "var(--bg-surface-2)" : "transparent",
+                          color: isActive ? "var(--text-1)" : "var(--text-2)",
+                          border: isActive ? "1px solid var(--border-strong)" : "1px solid transparent",
+                          fontWeight: isActive ? 600 : 400,
+                        }}
+                      >
+                        <span
+                          className="font-mono-tabular text-[11px]"
+                          style={{ color: isActive ? "var(--accent)" : "var(--text-3)" }}
+                        >
+                          {item.code}
+                        </span>
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </nav>
+
+            <div className="hidden md:block" style={{ borderTop: "1px solid var(--border)", paddingTop: "12px" }}>
+              <p
+                className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider"
+                style={{ color: "var(--text-3)" }}
+              >
+                Próximas fatias
+              </p>
+              <ul className="space-y-0.5" aria-label="Telas planejadas">
+                {UPCOMING_NAV_ITEMS.map((item) => (
+                  <li
+                    key={item.code}
+                    className="flex items-center justify-between px-2.5 py-1.5 text-xs"
+                    style={{ color: "var(--text-3)" }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="font-mono-tabular text-[10px]">{item.code}</span>
+                      <span>{item.label}</span>
+                    </span>
+                    <span className="font-mono-tabular text-[10px]">{item.milestone}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          {/* Cartão persistente de estado real do ConsentManager / Tray */}
+          <section
+            aria-label="Estado do ConsentManager e bandeja"
+            className="mica-panel mt-4 rounded-xl p-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-wider" style={{ color: "var(--text-3)" }}>
+                Sessão / Tray
+              </span>
+              <span
+                className="font-mono-tabular text-xs font-semibold"
+                style={{ color: meta.textColor }}
+                data-testid="sidebar-countdown"
+              >
+                {canPause || canResume ? formatCountdown(trayStatus.remaining_seconds) : meta.shortLabel}
+              </span>
+            </div>
+
+            <div className="mt-2">
+              <StatusBadge state={snapshot.state} testId="sidebar-state-badge" />
+            </div>
+
+            <p className="mt-2 text-[11.5px] leading-snug" style={{ color: "var(--text-2)" }}>
+              {meta.description}
+            </p>
+
+            <div className="mt-2 flex items-center justify-between text-[11px]" style={{ color: "var(--text-3)" }}>
+              <span>Indicador</span>
+              <span style={{ color: trayStatus.indicator_healthy ? "var(--ok)" : "var(--danger)" }}>
+                {trayStatus.indicator_healthy ? "Saudável" : "Falha"}
+              </span>
+            </div>
+
+            {isPreviewFallback && (
+              <p
+                className="mt-2 rounded-md px-2 py-1 text-[10.5px]"
+                style={{
+                  backgroundColor: "rgba(108, 140, 255, 0.08)",
+                  color: "var(--text-2)",
+                  border: "1px solid var(--border)",
+                }}
+              >
+                Modo preview local (sem runtime Tauri)
+              </p>
+            )}
+
+            <div className="mt-3 flex flex-col gap-1.5">
+              {canPause && (
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={onPause}
+                  className="btn-secondary w-full rounded-lg px-2.5 py-1.5 text-xs"
+                >
+                  Pausar agora
+                </button>
+              )}
+              {canResume && (
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={onResume}
+                  className="btn-primary w-full rounded-lg px-2.5 py-1.5 text-xs"
+                >
+                  Retomar sessão
+                </button>
+              )}
+              {canStop && (
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={onStop}
+                  className="btn-danger-outline w-full rounded-lg px-2.5 py-1.5 text-xs"
+                >
+                  Encerrar sessão
+                </button>
+              )}
+              {isSafeOff && (
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={onResetSafeOff}
+                  className="btn-primary w-full rounded-lg px-2.5 py-1.5 text-xs"
+                >
+                  Resetar para OFF
+                </button>
+              )}
+              {!canPause && !canResume && !canStop && !isSafeOff && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate("session")}
+                  className="btn-primary w-full rounded-lg px-2.5 py-1.5 text-xs"
+                >
+                  Configurar sessão
+                </button>
+              )}
+            </div>
+          </section>
+        </aside>
+
+        {/* Área principal */}
+        <main className="min-w-0 flex-1 overflow-y-auto px-5 py-6 md:px-8">
+          <div className="mx-auto max-w-6xl">{children}</div>
+        </main>
+      </div>
+    </div>
+  );
+}
