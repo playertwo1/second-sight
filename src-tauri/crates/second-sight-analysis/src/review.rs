@@ -367,10 +367,14 @@ fn reject_sensitive_note_content(text: &str) -> Result<(), DomainError> {
         }
     }
     if text.contains("\\\\")
+        || text.contains("//")
         || lower.contains("/users/")
         || lower.contains("/home/")
         || lower.contains("\\users\\")
         || lower.contains("\\appdata\\")
+        || lower.contains("%userprofile%")
+        || lower.contains("%appdata%")
+        || lower.contains("%localappdata%")
     {
         return Err(DomainError::denied_scope(
             "nota de feedback não pode conter caminhos de arquivo",

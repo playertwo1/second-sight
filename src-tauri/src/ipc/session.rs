@@ -18,11 +18,10 @@ fn parse_uuid(raw: &str, field: &str) -> Result<Uuid, DomainError> {
     Uuid::parse_str(raw).map_err(|_| DomainError::invalid_input(format!("{field} inválido")))
 }
 
-/// Retorna o snapshot atual da sessão de consentimento.
+/// Retorna o snapshot atual da sessão de consentimento, reconciliando fechamento em disco (`N2`).
 #[tauri::command]
 pub fn session_get_state(state: State<'_, AppState>) -> SessionSnapshot {
-    let _ = state.consent.tick_expiration();
-    state.consent.snapshot()
+    state.reconcile_live_session()
 }
 
 /// Solicita um preview de escopo de consentimento (sem iniciar coleta).

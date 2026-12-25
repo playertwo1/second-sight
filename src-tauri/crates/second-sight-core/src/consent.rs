@@ -207,6 +207,7 @@ impl ConsentInner {
             self.snapshot.stop_reason = Some(reason);
         }
         self.snapshot.last_heartbeat_ms = now_ms;
+        self.snapshot.resumed_at_ms = None;
         self.snapshot.clone()
     }
 
@@ -221,6 +222,7 @@ impl ConsentInner {
             self.snapshot.stop_reason = Some(reason);
         }
         self.snapshot.last_heartbeat_ms = now_ms;
+        self.snapshot.resumed_at_ms = None;
         self.snapshot.clone()
     }
 
@@ -635,6 +637,7 @@ impl<C: MonotonicClock> ConsentManager<C> {
             expires_at_ms: now.saturating_add(planned_ms),
             ended_at_ms: None,
             last_heartbeat_ms: now,
+            resumed_at_ms: None,
             stop_reason: None,
             os_flags,
         };
@@ -764,6 +767,7 @@ impl<C: MonotonicClock> ConsentManager<C> {
 
         inner.snapshot.state = SessionState::ActiveMetadata;
         inner.snapshot.last_heartbeat_ms = now;
+        inner.snapshot.resumed_at_ms = Some(now);
         let snapshot = inner.snapshot.clone();
         inner
             .resume_cache

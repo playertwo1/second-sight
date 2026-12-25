@@ -24,7 +24,10 @@ use second_sight_platform::{
     to_lifecycle_event, ActivitySampler, SensorReader, SessionEventListener, WindowsActivitySource,
     WindowsSensor,
 };
-use second_sight_storage::{current_utc_iso, SessionIntervalizer, Storage, StoredSession};
+use second_sight_storage::{
+    current_utc_iso, epoch_secs_to_utc_iso, parse_utc_iso_to_epoch_secs, SessionIntervalizer,
+    Storage, StoredSession,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -71,6 +74,9 @@ impl WatchdogHandle {
 fn spawn_watchdog<C, F>(
     consent: Arc<ConsentManager<C>>,
     quitting: Arc<AtomicBool>,
+    live_session: Arc<Mutex<Option<LiveSessionState>>>,
+    storage: Arc<Storage>,
+    pending_exports: Arc<Mutex<PendingExportQueue>>,
     interval: Duration,
     on_refresh: F,
 ) -> Option<WatchdogHandle>
@@ -103,7 +109,23 @@ where
 
                 let expired = consent.tick_expiration();
                 let snapshot = expired.clone().unwrap_or_else(|| consent.snapshot());
+                let finalized_stale =
+                    if matches!(snapshot.state, SessionState::Off | SessionState::SafeOff)
+                        && live_session.lock().ok().is_some_and(|g| g.is_some())
+                    {
+                        finalize_live_session_shared(
+                            &live_session,
+                            &storage,
+                            &pending_exports,
+                            snapshot.state,
+                            snapshot.stop_reason.unwrap_or(StopReason::Expired),
+                        );
+                        true
+                    } else {
+                        false
+                    };
                 let should_refresh = expired.is_some()
+                    || finalized_stale
                     || matches!(
                         snapshot.state,
                         SessionState::ActiveMetadata
@@ -420,12 +442,15 @@ impl AppState {
             }
         }
 
+        let now_epoch = parse_utc_iso_to_epoch_secs(&now_iso).unwrap_or(0);
+        let planned_secs = i64::try_from(snapshot.planned_ms / 1_000).unwrap_or(0);
+        let expires_iso = epoch_secs_to_utc_iso(now_epoch.saturating_add(planned_secs));
         let consent_record = ConsentRecord {
             id: consent_id,
             scope_version: 1,
             mode: snapshot.mode,
             approved_at: now_iso.clone(),
-            expires_at: now_iso.clone(),
+            expires_at: expires_iso,
             revoked_at: None,
             policy_version: snapshot.policy_version.clone(),
             allowed_app_ids: snapshot.allowed_app_ids.clone(),
@@ -588,15 +613,42 @@ impl AppState {
         Ok(self.consent.snapshot())
     }
 
+    /// Reconcilia `live_session` com o estado atual do `ConsentManager`, garantindo
+    /// fechamento imediato no SQLite caso a sessão tenha expirado ou ido para `SAFE_OFF`
+    /// por qualquer caminho (UI polling, tray, erro de sensor ou watchdog — `N2`).
+    pub fn reconcile_live_session(&self) -> SessionSnapshot {
+        let _ = self.consent.tick_expiration();
+        let snapshot = self.consent.snapshot();
+        if matches!(snapshot.state, SessionState::Off | SessionState::SafeOff)
+            && self.live_session.lock().ok().is_some_and(|g| g.is_some())
+        {
+            finalize_live_session_shared(
+                &self.live_session,
+                &self.storage,
+                &self.pending_exports,
+                snapshot.state,
+                snapshot.stop_reason.unwrap_or(StopReason::Expired),
+            );
+        }
+        snapshot
+    }
+
     /// Pausa a sessão ativa, interrompe o sampler e persiste intervalos pendentes (`AC04`, `B1`).
     pub fn pause_session(
         &self,
         request_id: Uuid,
         session_id: Uuid,
     ) -> Result<SessionSnapshot, DomainError> {
-        let _ = self.consent.pause(request_id, session_id)?;
-        self.pause_live_session();
-        Ok(self.consent.snapshot())
+        match self.consent.pause(request_id, session_id) {
+            Ok(_) => {
+                self.pause_live_session();
+                Ok(self.consent.snapshot())
+            }
+            Err(err) => {
+                let _ = self.reconcile_live_session();
+                Err(err)
+            }
+        }
     }
 
     /// Retoma manualmente a sessão pausada e religa o sampler (`B1`).
@@ -1058,25 +1110,14 @@ impl AppState {
             return;
         }
 
-        let live_wd = Arc::clone(&self.live_session);
-        let storage_wd = Arc::clone(&self.storage);
-        let pending_wd = Arc::clone(&self.pending_exports);
         if let Some(handle) = spawn_watchdog(
             Arc::clone(&self.consent),
             Arc::clone(&self.quitting),
+            Arc::clone(&self.live_session),
+            Arc::clone(&self.storage),
+            Arc::clone(&self.pending_exports),
             interval,
-            move |snapshot| {
-                if matches!(snapshot.state, SessionState::Off | SessionState::SafeOff) {
-                    finalize_live_session_shared(
-                        &live_wd,
-                        &storage_wd,
-                        &pending_wd,
-                        snapshot.state,
-                        snapshot.stop_reason.unwrap_or(StopReason::Expired),
-                    );
-                }
-                on_refresh(snapshot);
-            },
+            on_refresh,
         ) {
             *guard = Some(handle);
         }
@@ -1169,8 +1210,7 @@ impl AppState {
     /// Calcula o status redigido exibido no tooltip da bandeja e no IPC `tray_get_status`.
     #[must_use]
     pub fn compute_tray_status(&self) -> TrayStatusDto {
-        let _ = self.consent.tick_expiration();
-        let snapshot = self.consent.snapshot();
+        let snapshot = self.reconcile_live_session();
         let now_ms = self.clock.now_ms();
         let remaining_seconds = match snapshot.state {
             SessionState::ActiveMetadata | SessionState::Paused => {
@@ -1379,9 +1419,15 @@ mod tests {
         let refreshes = Arc::new(Mutex::new(Vec::<SessionState>::new()));
         let refreshes_cb = Arc::clone(&refreshes);
 
+        let storage = Arc::new(Storage::open_in_memory().expect("open_in_memory"));
+        let live_session = Arc::new(Mutex::new(None));
+        let pending_exports = Arc::new(Mutex::new(PendingExportQueue::new()));
         let mut watchdog = spawn_watchdog(
             Arc::clone(&consent),
             Arc::clone(&quitting),
+            live_session,
+            storage,
+            pending_exports,
             Duration::from_millis(10),
             move |snap| {
                 refreshes_cb

@@ -776,6 +776,128 @@ fn s10_1_b1_live_app_state_session_collects_persists_pauses_and_recovers_crash()
     assert!(recovered.ended_at.is_some());
 }
 
+#[test]
+fn s10_1_n1_n2_default_500ms_sampling_preserves_active_time_and_finalizes_on_sensor_error() {
+    struct StaticEditorSensor;
+    impl SensorReader for StaticEditorSensor {
+        fn foreground_app_key(&self) -> Result<Option<String>, PlatformError> {
+            Ok(Some("editor.exe".to_owned()))
+        }
+        fn idle_ms(&self) -> Result<u32, PlatformError> {
+            Ok(0)
+        }
+    }
+
+    // N1: amostragem padrão de 500 ms só com app permitido deve gravar >= 90% de tempo ativo
+    // e zero lacunas espúrias entre amostras contíguas.
+    let tmp = TempDirGuard::new("s10-n1-n2");
+    let db_path = tmp.path().join("n1_n2.db");
+    let storage = Arc::new(Storage::open(&db_path).expect("abrir storage em disco"));
+
+    let state = AppState::with_storage_and_sensor(
+        Arc::clone(&storage),
+        true,
+        Arc::new(StaticEditorSensor),
+        Duration::from_millis(500),
+    );
+    state.start_session_listener(|_| {});
+
+    let preview = state
+        .consent
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor.exe".to_owned()],
+            AllowedDurationMinutes::M30,
+        )
+        .expect("request");
+    let confirmed = state
+        .confirm_session(Uuid::new_v4(), preview.preview_id)
+        .expect("confirm");
+    let session_id = confirmed.session_id.expect("session_id");
+
+    // 4 s com amostragem de 500 ms (~8 amostras contíguas).
+    std::thread::sleep(Duration::from_millis(4_100));
+    let _ = state
+        .stop_session(Uuid::new_v4(), session_id, StopReason::UserStopped)
+        .expect("stop");
+
+    let aggs = storage
+        .get_session_aggregates(session_id)
+        .expect("aggregates");
+    let active_ms: u64 = aggs.iter().map(|a| a.active_ms).sum();
+    let unobserved_ms: u64 = aggs.iter().map(|a| a.unobserved_ms).sum();
+    let total_ms = active_ms + unobserved_ms;
+    assert!(
+        total_ms >= 3_000,
+        "N1: total observado esperado >= 3000 ms, obteve {total_ms} ms"
+    );
+    assert_eq!(
+        unobserved_ms, 0,
+        "N1: amostras contíguas de app permitido não devem gerar lacunas (unobserved_ms={unobserved_ms}, active_ms={active_ms})"
+    );
+    assert!(
+        active_ms * 10 >= total_ms * 9,
+        "N1: tempo ativo deve ser >= 90% do total (active_ms={active_ms}, total_ms={total_ms})"
+    );
+
+    // N2: erro de sensor no sampler -> watchdog finaliza sessão no SQLite com SensorError
+    // e notifica o callback da bandeja sem aguardar saída do app.
+    let db_n2 = tmp.path().join("n2_sensor_err.db");
+    let storage_n2 = Arc::new(Storage::open(&db_n2).expect("abrir storage n2"));
+    let state_n2 = AppState::with_storage_and_sensor(
+        Arc::clone(&storage_n2),
+        true,
+        Arc::new(SequenceSensor::failing()),
+        Duration::from_millis(25),
+    );
+    state_n2.start_session_listener(|_| {});
+
+    let notified_safe_off = Arc::new(Mutex::new(false));
+    let notified_cb = Arc::clone(&notified_safe_off);
+    state_n2.start_watchdog_with_interval(Duration::from_millis(25), move |snap| {
+        if snap.state == SessionState::SafeOff {
+            *notified_cb.lock().expect("lock flag") = true;
+        }
+    });
+
+    let preview_n2 = state_n2
+        .consent
+        .request_session(
+            Uuid::new_v4(),
+            ConsentMode::Metadata,
+            vec!["editor.exe".to_owned()],
+            AllowedDurationMinutes::M30,
+        )
+        .expect("request n2");
+    let confirmed_n2 = state_n2
+        .confirm_session(Uuid::new_v4(), preview_n2.preview_id)
+        .expect("confirm n2");
+    let sid_n2 = confirmed_n2.session_id.expect("sid n2");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let stored = storage_n2
+            .get_session(sid_n2)
+            .expect("get_session n2")
+            .expect("sessao n2");
+        if stored.ended_at.is_some() {
+            assert_eq!(stored.state, SessionState::SafeOff);
+            assert_eq!(stored.stop_reason, Some(StopReason::SensorError));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "N2: sessão permaneceu aberta no SQLite após erro de sensor"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        *notified_safe_off.lock().expect("lock flag"),
+        "N2: watchdog deve notificar o tray após erro de sensor"
+    );
+}
+
 // -----------------------------------------------------------------------------
 // S10.2 — Prompt Injection (AC27), AC28, AC05, AC19, AC20
 // -----------------------------------------------------------------------------

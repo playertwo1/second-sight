@@ -389,6 +389,8 @@ pub struct SessionSnapshot {
     pub expires_at_ms: u64,
     pub ended_at_ms: Option<u64>,
     pub last_heartbeat_ms: u64,
+    #[serde(default)]
+    pub resumed_at_ms: Option<u64>,
     pub stop_reason: Option<StopReason>,
     pub os_flags: OsFlags,
 }
@@ -411,6 +413,7 @@ impl SessionSnapshot {
             expires_at_ms: 0,
             ended_at_ms: None,
             last_heartbeat_ms: 0,
+            resumed_at_ms: None,
             stop_reason: None,
             os_flags: OsFlags::default(),
         }
