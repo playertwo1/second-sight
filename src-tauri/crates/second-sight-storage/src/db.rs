@@ -410,22 +410,26 @@ impl Storage {
         }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(|e| map_sqlite_err(&e))?;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO activity_intervals (id, session_id, app_id, start_ms, end_ms, state, quality)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(|e| map_sqlite_err(&e))?;
 
-        for iv in intervals {
-            if iv.end_ms <= iv.start_ms {
-                return Err(DomainError::invalid_input(
-                    "intervalo inválido: end_ms deve ser maior que start_ms",
-                ));
-            }
-            if iv.state == ActivityState::Unobserved && iv.app_id.is_some() {
-                return Err(DomainError::denied_scope(
-                    "intervalo não observado não pode conter app_id",
-                ));
-            }
-            tx.execute(
-                "INSERT INTO activity_intervals (id, session_id, app_id, start_ms, end_ms, state, quality)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
+            for iv in intervals {
+                if iv.end_ms <= iv.start_ms {
+                    return Err(DomainError::invalid_input(
+                        "intervalo inválido: end_ms deve ser maior que start_ms",
+                    ));
+                }
+                if iv.state == ActivityState::Unobserved && iv.app_id.is_some() {
+                    return Err(DomainError::denied_scope(
+                        "intervalo não observado não pode conter app_id",
+                    ));
+                }
+                stmt.execute(params![
                     iv.id.as_hyphenated().to_string(),
                     iv.session_id.as_hyphenated().to_string(),
                     iv.app_id.map(|a| a.as_hyphenated()),
@@ -433,9 +437,9 @@ impl Storage {
                     iv.end_ms as i64,
                     activity_state_to_str(iv.state),
                     observation_quality_to_str(iv.quality),
-                ],
-            )
-            .map_err(|e| map_sqlite_err(&e))?;
+                ])
+                .map_err(|e| map_sqlite_err(&e))?;
+            }
         }
 
         tx.commit().map_err(|e| map_sqlite_err(&e))?;

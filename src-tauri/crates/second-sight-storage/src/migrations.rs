@@ -10,8 +10,12 @@ use crate::error::map_sqlite_err;
 /// SQL da migração inicial (versão 1 — 18 tabelas normativas).
 pub const INITIAL_SCHEMA_SQL: &str = include_str!("../migrations/0001_initial_schema.sql");
 
+/// SQL da migração v2 (índice composto e triggers de não sobreposição O(log N)).
+pub const ACTIVITY_INTERVALS_INDEX_MIGRATION_SQL: &str =
+    include_str!("../migrations/0002_activity_intervals_composite_index.sql");
+
 /// Versão atual esperada do schema SQLite local.
-pub const CURRENT_SCHEMA_VERSION: i64 = 1;
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// Lista canônica das 18 tabelas normativas de domínio (`SPEC.md` §9).
 pub const DOMAIN_TABLES: [&str; 18] = [
@@ -46,10 +50,16 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: [Migration; 1] = [Migration {
-    version: 1,
-    sql: INITIAL_SCHEMA_SQL,
-}];
+const MIGRATIONS: [Migration; 2] = [
+    Migration {
+        version: 1,
+        sql: INITIAL_SCHEMA_SQL,
+    },
+    Migration {
+        version: 2,
+        sql: ACTIVITY_INTERVALS_INDEX_MIGRATION_SQL,
+    },
+];
 
 /// Aplica todas as migrações pendentes de forma idempotente e transacional.
 pub fn run_migrations(conn: &mut Connection) -> Result<(), DomainError> {
