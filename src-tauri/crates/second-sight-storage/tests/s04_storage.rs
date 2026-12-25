@@ -384,13 +384,17 @@ fn sqlite_enforces_non_overlap_and_crash_recovery() {
     assert!(overlap.is_err(), "trigger deve impedir sobreposição");
 
     // Intervalo além do heartbeat é truncado na recuperação de crash.
+    let started_secs = parse_utc_iso_to_epoch_secs(&session.started_at).expect("parse started_at");
     let recovered = storage
         .recover_open_session(session.id, 7_000)
         .expect("recover");
     assert_eq!(recovered.state, SessionState::Off);
     assert_eq!(recovered.stop_reason, Some(StopReason::CrashRecovered));
     assert_eq!(recovered.last_heartbeat_ms, 7_000);
-    assert!(recovered.ended_at.is_some());
+    assert_eq!(
+        recovered.ended_at.as_deref(),
+        Some(epoch_secs_to_utc_iso(started_secs + 7).as_str())
+    );
 
     let intervals = storage.list_intervals(session.id).expect("list");
     assert_eq!(intervals.len(), 1);
@@ -753,11 +757,42 @@ fn binary_scan_finds_zero_canaries_or_blocked_apps_in_db_wal_shm() {
     storage
         .rebuild_session_aggregates(session.id)
         .expect("aggregates");
+    // Tenta inserir apps bloqueados e caminhos com canário antes da varredura.
+    for blocked in blocked_apps() {
+        let mut p = make_profile(blocked.process_name, "Blocked");
+        p.id = OpaqueAppId::from_uuid(Uuid::new_v4());
+        assert_eq!(
+            storage
+                .upsert_app_profile(&p)
+                .expect_err("app bloqueado")
+                .code,
+            ErrorCode::DeniedScope
+        );
+    }
+    for canary in ALL_CANARIES {
+        let mut p = make_profile(&format!("C:\\temp\\{canary}\\editor.exe"), "Canary");
+        p.id = OpaqueAppId::from_uuid(Uuid::new_v4());
+        assert_eq!(
+            storage
+                .upsert_app_profile(&p)
+                .expect_err("caminho com canário")
+                .code,
+            ErrorCode::DeniedScope
+        );
+    }
+
+    // Varredura com o banco AINDA ABERTO (cobrindo .db, -wal e -shm ativos).
+    scan_sqlite_artifacts(&db_path);
+
     storage
         .wal_checkpoint_truncate()
         .expect("wal_checkpoint_truncate");
     drop(storage);
 
+    scan_sqlite_artifacts(&db_path);
+}
+
+fn scan_sqlite_artifacts(db_path: &Path) {
     for suffix in ["", "-wal", "-shm"] {
         let file = PathBuf::from(format!("{}{suffix}", db_path.display()));
         if !file.exists() {
@@ -798,6 +833,651 @@ fn readonly_error_maps_to_redacted_storage_full() {
         !err.message.contains("secret") && !err.message.contains("C:\\"),
         "mensagem de erro deve ser redigida: {}",
         err.message
+    );
+}
+
+// -----------------------------------------------------------------------------
+// 10. Regressões B4, B5 e endurecimentos P2 (auditoria Onda 1B)
+// -----------------------------------------------------------------------------
+
+#[test]
+fn b4_wal_checkpoint_reports_busy_with_reader_and_truncates_after_release() {
+    let guard = TempDirGuard(temp_dir("b4-wal"));
+    let db_path = guard.0.join("second_sight.db");
+    let storage = Storage::open(&db_path).expect("abrir db");
+
+    let p_a = make_profile("editor.exe", "Editor");
+    storage.upsert_app_profile(&p_a).expect("p_a");
+    let consent = make_consent(&[p_a.id]);
+    storage.insert_consent_record(&consent).expect("consent");
+
+    let s1 = make_session(consent.id, current_utc_iso());
+    let s1_id_str = s1.id.as_hyphenated().to_string();
+    storage.create_session(&s1).expect("s1");
+    storage
+        .insert_intervals(&[ActivityInterval {
+            id: Uuid::new_v4(),
+            session_id: s1.id,
+            app_id: Some(p_a.id),
+            start_ms: 0,
+            end_ms: 5_000,
+            state: ActivityState::Active,
+            quality: ObservationQuality::Observed,
+        }])
+        .expect("iv1");
+    storage.rebuild_session_aggregates(s1.id).expect("agg1");
+
+    // Leitor concorrente segura snapshot de leitura no WAL.
+    let reader = Connection::open(&db_path).expect("abrir leitor concorrente");
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM sessions;")
+        .expect("iniciar leitura concorrente");
+
+    let blocked_rep = storage
+        .delete(DeleteScope::Session { session_id: s1.id }, true)
+        .expect("delete com leitor aberto");
+    assert_eq!(blocked_rep.deleted_sessions, 1);
+    assert!(
+        !blocked_rep.wal_checkpointed,
+        "com leitor concorrente aberto wal_checkpointed deve ser false"
+    );
+    assert_eq!(
+        storage
+            .wal_checkpoint_truncate()
+            .expect_err("checkpoint bloqueado deve falhar")
+            .code,
+        ErrorCode::StorageFull
+    );
+
+    // Libera leitor concorrente e confirma checkpoint + truncamento real do -wal.
+    reader.execute_batch("COMMIT;").expect("encerrar leitura");
+    drop(reader);
+
+    let s2 = make_session(consent.id, current_utc_iso());
+    storage.create_session(&s2).expect("s2");
+    let clean_rep = storage
+        .delete(DeleteScope::Session { session_id: s2.id }, true)
+        .expect("delete sem leitor");
+    assert!(
+        clean_rep.wal_checkpointed,
+        "sem leitor concorrente wal_checkpointed deve ser true"
+    );
+
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+    if wal_path.exists() {
+        let wal_bytes = fs::read(&wal_path).expect("ler -wal");
+        assert_eq!(wal_bytes.len(), 0, "-wal deve ser truncado para 0 bytes");
+        assert!(!String::from_utf8_lossy(&wal_bytes).contains(&s1_id_str));
+    }
+    let db_bytes = fs::read(&db_path).expect("ler .db");
+    assert!(
+        !String::from_utf8_lossy(&db_bytes).contains(&s1_id_str),
+        "ID da sessão apagada não deve permanecer no .db após secure_delete + VACUUM"
+    );
+}
+
+#[test]
+fn b5_delete_scope_app_cascades_and_recalculates_transitions() {
+    let guard = TempDirGuard(temp_dir("b5-app"));
+    let db_path = guard.0.join("second_sight.db");
+    let storage = Storage::open(&db_path).expect("abrir db");
+
+    let app_a = make_profile("editor.exe", "Editor");
+    let app_b = make_profile("explorer.exe", "Explorer");
+    storage.upsert_app_profile(&app_a).expect("app_a");
+    storage.upsert_app_profile(&app_b).expect("app_b");
+
+    let consent = make_consent(&[app_a.id, app_b.id]);
+    storage.insert_consent_record(&consent).expect("consent");
+
+    let session = make_session(consent.id, current_utc_iso());
+    storage.create_session(&session).expect("session");
+
+    let iv_a_id = Uuid::new_v4();
+    let iv_b_id = Uuid::new_v4();
+    storage
+        .insert_intervals(&[
+            ActivityInterval {
+                id: iv_a_id,
+                session_id: session.id,
+                app_id: Some(app_a.id),
+                start_ms: 0,
+                end_ms: 5_000,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            },
+            ActivityInterval {
+                id: iv_b_id,
+                session_id: session.id,
+                app_id: Some(app_b.id),
+                start_ms: 5_000,
+                end_ms: 10_000,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            },
+        ])
+        .expect("intervals");
+    storage
+        .rebuild_session_aggregates(session.id)
+        .expect("aggs");
+
+    // Cria rule_version, opportunity, opportunity_evidence (referenciando iv_a_id) e feedback.
+    let raw = Connection::open(&db_path).expect("raw conn");
+    let rule_id = Uuid::new_v4().as_hyphenated().to_string();
+    let opp_id = Uuid::new_v4().as_hyphenated().to_string();
+    let ev_id = Uuid::new_v4().as_hyphenated().to_string();
+    let iv_json = serde_json::to_string(&[iv_a_id.as_hyphenated().to_string()]).expect("json");
+    let now = current_utc_iso();
+    raw.execute(
+        "INSERT INTO rule_versions (id, rule_key, version, parameters_json, enabled)
+         VALUES (?1, 'switch_rate', 1, '{}', 1)",
+        [&rule_id],
+    )
+    .expect("rule");
+    raw.execute(
+        "INSERT INTO opportunities (id, rule_version_id, session_id, kind, hypothesis, confidence, status, created_at)
+         VALUES (?1, ?2, ?3, 'high_switching', 'hipotese sintetica', 'low', 'candidate', ?4)",
+        rusqlite::params![opp_id, rule_id, session.id.as_hyphenated().to_string(), now],
+    )
+    .expect("opp");
+    raw.execute(
+        "INSERT INTO opportunity_evidence (id, opportunity_id, observation_kind, interval_ids_json, count, coverage_bps, bounded_range)
+         VALUES (?1, ?2, 'transitions', ?3, 1, 10000, '0..10000')",
+        rusqlite::params![ev_id, opp_id, iv_json],
+    )
+    .expect("ev");
+    raw.execute(
+        "INSERT INTO feedback (opportunity_id, verdict, note, updated_at)
+         VALUES (?1, 'useful', NULL, ?2)",
+        rusqlite::params![opp_id, now],
+    )
+    .expect("feedback");
+    drop(raw);
+
+    let rep = storage
+        .delete(DeleteScope::App { app_id: app_a.id }, true)
+        .expect("delete app_a");
+    assert_eq!(rep.deleted_intervals, 1);
+    assert_eq!(rep.deleted_aggregates, 1);
+    assert_eq!(rep.deleted_opportunities, 1);
+
+    let verify = Connection::open(&db_path).expect("verify conn");
+    let count_for = |sql: &str, param: &str| -> i64 {
+        verify
+            .query_row(sql, [param], |r| r.get(0))
+            .expect("count query")
+    };
+    let aid = app_a.id.as_hyphenated();
+    assert_eq!(
+        count_for(
+            "SELECT COUNT(*) FROM activity_intervals WHERE app_id = ?1",
+            &aid
+        ),
+        0
+    );
+    assert_eq!(
+        count_for(
+            "SELECT COUNT(*) FROM session_aggregates WHERE app_id = ?1",
+            &aid
+        ),
+        0
+    );
+    assert_eq!(
+        count_for(
+            "SELECT COUNT(*) FROM transition_pairs WHERE from_app_id = ?1 OR to_app_id = ?1",
+            &aid
+        ),
+        0
+    );
+    assert_eq!(
+        count_for("SELECT COUNT(*) FROM consent_apps WHERE app_id = ?1", &aid),
+        0
+    );
+    assert_eq!(
+        count_for("SELECT COUNT(*) FROM app_profiles WHERE id = ?1", &aid),
+        0
+    );
+    assert_eq!(
+        count_for(
+            "SELECT COUNT(*) FROM opportunity_evidence WHERE id = ?1",
+            &ev_id
+        ),
+        0
+    );
+    assert_eq!(
+        count_for("SELECT COUNT(*) FROM opportunities WHERE id = ?1", &opp_id),
+        0
+    );
+    assert_eq!(
+        count_for(
+            "SELECT COUNT(*) FROM feedback WHERE opportunity_id = ?1",
+            &opp_id
+        ),
+        0
+    );
+
+    // Transições do app_b restantes devem ter sido zeradas.
+    let app_b_transitions: i64 = verify
+        .query_row(
+            "SELECT transitions FROM session_aggregates WHERE session_id = ?1 AND app_id = ?2",
+            rusqlite::params![
+                session.id.as_hyphenated().to_string(),
+                app_b.id.as_hyphenated()
+            ],
+            |r| r.get(0),
+        )
+        .expect("app_b transitions");
+    assert_eq!(app_b_transitions, 0);
+}
+
+#[test]
+fn retention_end_of_session_removes_opportunities() {
+    let guard = TempDirGuard(temp_dir("ret-eos"));
+    let db_path = guard.0.join("second_sight.db");
+    let storage = Storage::open(&db_path).expect("open db");
+
+    let app_a = make_profile("editor.exe", "Editor");
+    storage.upsert_app_profile(&app_a).expect("app_a");
+    let consent = make_consent(&[app_a.id]);
+    storage.insert_consent_record(&consent).expect("consent");
+    let now = current_utc_iso();
+    let session = make_session(consent.id, now.clone());
+    storage.create_session(&session).expect("session");
+    storage
+        .insert_intervals(&[ActivityInterval {
+            id: Uuid::new_v4(),
+            session_id: session.id,
+            app_id: Some(app_a.id),
+            start_ms: 0,
+            end_ms: 2_000,
+            state: ActivityState::Active,
+            quality: ObservationQuality::Observed,
+        }])
+        .expect("iv");
+    storage
+        .rebuild_session_aggregates(session.id)
+        .expect("aggs");
+
+    let raw = Connection::open(&db_path).expect("raw");
+    let rule_id = Uuid::new_v4().as_hyphenated().to_string();
+    let opp_id = Uuid::new_v4().as_hyphenated().to_string();
+    raw.execute(
+        "INSERT INTO rule_versions (id, rule_key, version, parameters_json, enabled)
+         VALUES (?1, 'eos_rule', 1, '{}', 1)",
+        [&rule_id],
+    )
+    .expect("rule");
+    raw.execute(
+        "INSERT INTO opportunities (id, rule_version_id, session_id, kind, hypothesis, confidence, status, created_at)
+         VALUES (?1, ?2, ?3, 'eos', 'hipotese', 'low', 'candidate', ?4)",
+        rusqlite::params![opp_id, rule_id, session.id.as_hyphenated().to_string(), now],
+    )
+    .expect("opp");
+    drop(raw);
+
+    let rep = storage
+        .apply_retention(RetentionPolicy::EndOfSession, &now, Some(session.id))
+        .expect("retention eos");
+    assert_eq!(rep.deleted_intervals, 1);
+    assert_eq!(rep.deleted_aggregates, 1);
+    assert_eq!(rep.deleted_opportunities, 1);
+}
+
+#[test]
+fn backup_times_out_when_destination_is_exclusively_locked() {
+    let guard = TempDirGuard(temp_dir("backup-timeout"));
+    let src_path = guard.0.join("src.db");
+    let dst_path = guard.0.join("locked_dst.db");
+
+    let src = Storage::open(&src_path).expect("open src");
+    src.set_setting("k", "v").expect("set");
+
+    let locker = Connection::open(&dst_path).expect("open locker");
+    locker
+        .execute_batch("CREATE TABLE t(x INTEGER); BEGIN EXCLUSIVE; INSERT INTO t VALUES (1);")
+        .expect("lock dst");
+
+    let start = std::time::Instant::now();
+    let err = src
+        .backup_to(&dst_path)
+        .expect_err("backup com destino bloqueado deve falhar por timeout");
+    let elapsed = start.elapsed();
+
+    assert_eq!(err.code, ErrorCode::StorageFull);
+    assert!(
+        elapsed < std::time::Duration::from_secs(15),
+        "backup não deve travar indefinidamente: {:?}",
+        elapsed
+    );
+
+    let _ = locker.execute_batch("ROLLBACK;");
+}
+
+#[test]
+fn restore_rejects_malicious_or_incompatible_backups() {
+    let guard = TempDirGuard(temp_dir("restore-malicious"));
+    let base_path = guard.0.join("base.db");
+    let base = Storage::open(&base_path).expect("open base");
+    base.set_setting("k", "ok").expect("set");
+    let target = Storage::open_in_memory().expect("target");
+
+    // 1. Backup sem trigger obrigatório.
+    let no_trigger_path = guard.0.join("no_trigger.db");
+    base.backup_to(&no_trigger_path).expect("bak 1");
+    {
+        let conn = Connection::open(&no_trigger_path).expect("open 1");
+        conn.execute_batch("DROP TRIGGER trg_activity_intervals_no_overlap_insert;")
+            .expect("drop trigger");
+    }
+    assert!(
+        target.restore_from(&no_trigger_path).is_err(),
+        "deve rejeitar backup sem trigger obrigatório"
+    );
+
+    // 2. Backup com chave estrangeira violada.
+    let bad_fk_path = guard.0.join("bad_fk.db");
+    base.backup_to(&bad_fk_path).expect("bak 2");
+    {
+        let conn = Connection::open(&bad_fk_path).expect("open 2");
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO sessions (id, consent_id, state, started_at, ended_at, planned_ms, last_heartbeat_ms, stop_reason)
+             VALUES ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000099', 'OFF', '2026-01-01T00:00:00Z', NULL, 0, 0, NULL);",
+        )
+        .expect("insert bad fk");
+    }
+    assert!(
+        target.restore_from(&bad_fk_path).is_err(),
+        "deve rejeitar backup com FK violada"
+    );
+
+    // 3. Backup com versão 99 em schema_migrations.
+    let bad_ver_path = guard.0.join("bad_ver.db");
+    base.backup_to(&bad_ver_path).expect("bak 3");
+    {
+        let conn = Connection::open(&bad_ver_path).expect("open 3");
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (99, '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("insert v99");
+    }
+    assert!(
+        target.restore_from(&bad_ver_path).is_err(),
+        "deve rejeitar backup com versão 99"
+    );
+
+    // 4. Backup com tabela extra proibida `screenshots`.
+    let extra_tbl_path = guard.0.join("extra_tbl.db");
+    base.backup_to(&extra_tbl_path).expect("bak 4");
+    {
+        let conn = Connection::open(&extra_tbl_path).expect("open 4");
+        conn.execute_batch("CREATE TABLE screenshots (id TEXT PRIMARY KEY);")
+            .expect("create extra table");
+    }
+    assert!(
+        target.restore_from(&extra_tbl_path).is_err(),
+        "deve rejeitar backup com tabela extra screenshots"
+    );
+}
+
+#[test]
+fn storage_self_defense_rejects_denied_apps_paths_and_free_text_audit() {
+    let storage = Storage::open_in_memory().expect("mem db");
+
+    for bad_key in [
+        "chrome.exe",
+        "1password.exe",
+        "C:\\Users\\alice\\CANARY_SECRET\\editor.exe",
+        "https://example.com/app",
+        "editor with spaces.exe",
+        "",
+    ] {
+        let profile = AppProfile {
+            id: OpaqueAppId::from_uuid(Uuid::new_v4()),
+            app_key: bad_key.to_owned(),
+            label: "Bad".to_owned(),
+            consent_scope: ConsentMode::Metadata,
+            enabled: true,
+            created_at: current_utc_iso(),
+        };
+        let err = storage
+            .upsert_app_profile(&profile)
+            .expect_err("chave inválida ou bloqueada deve ser rejeitada");
+        assert_eq!(err.code, ErrorCode::DeniedScope, "chave: {bad_key}");
+    }
+
+    for (action, result) in [
+        ("texto livre com espacos", "ok"),
+        ("privacy_delete", "CANARY_SECRET"),
+        ("UpperCase", "ok"),
+        ("", "ok"),
+    ] {
+        let err = storage
+            .append_privacy_audit(action, result, POLICY_VERSION)
+            .expect_err("audit com texto livre deve ser rejeitado");
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+    }
+
+    // Token curto válido deve passar.
+    storage
+        .append_privacy_audit("privacy_delete", "ok", POLICY_VERSION)
+        .expect("token válido deve passar");
+}
+
+#[test]
+fn intervalizer_handles_consecutive_short_switches_gap_merge_and_flush_clamp() {
+    let session_id = Uuid::new_v4();
+    let consent_id = Uuid::new_v4();
+    let app_a = OpaqueAppId::from_normalized_key("editor.exe");
+    let app_b = OpaqueAppId::from_normalized_key("explorer.exe");
+    let app_c = OpaqueAppId::from_normalized_key("calculator.exe");
+    let app_d = OpaqueAppId::from_normalized_key("notepad.exe");
+
+    let mut iv = SessionIntervalizer::new(1_000);
+    let mut all = Vec::new();
+    all.extend(
+        iv.accept(make_event(
+            session_id,
+            consent_id,
+            Some(app_a),
+            ActivityState::Active,
+            0,
+            5_000,
+            ObservationQuality::Observed,
+        ))
+        .expect("A"),
+    );
+    all.extend(
+        iv.accept(make_event(
+            session_id,
+            consent_id,
+            Some(app_b),
+            ActivityState::Active,
+            5_000,
+            5_200,
+            ObservationQuality::Observed,
+        ))
+        .expect("B 200ms"),
+    );
+    all.extend(
+        iv.accept(make_event(
+            session_id,
+            consent_id,
+            Some(app_c),
+            ActivityState::Active,
+            5_200,
+            5_400,
+            ObservationQuality::Observed,
+        ))
+        .expect("C 200ms"),
+    );
+    all.extend(
+        iv.accept(make_event(
+            session_id,
+            consent_id,
+            Some(app_d),
+            ActivityState::Active,
+            5_400,
+            5_600,
+            ObservationQuality::Observed,
+        ))
+        .expect("D 200ms"),
+    );
+    all.extend(iv.flush(session_id, 5_600));
+
+    // Apenas A deve ser Active; B/C/D devem virar uma única lacuna fundida 5_000..5_600.
+    assert_eq!(
+        all.len(),
+        2,
+        "esperava [Active A, Gap fundido], obteve {all:?}"
+    );
+    assert_eq!(all[0].state, ActivityState::Active);
+    assert_eq!(all[0].app_id, Some(app_a));
+    assert_eq!((all[0].start_ms, all[0].end_ms), (0, 5_000));
+    assert_eq!(all[1].state, ActivityState::Unobserved);
+    assert_eq!(all[1].app_id, None);
+    assert_eq!(all[1].quality, ObservationQuality::Gap);
+    assert_eq!((all[1].start_ms, all[1].end_ms), (5_000, 5_600));
+
+    // Testa flush truncando p.end_ms > end_ms e descartando quando end_ms <= p.start_ms.
+    let mut iv2 = SessionIntervalizer::new(1_000);
+    iv2.accept(make_event(
+        session_id,
+        consent_id,
+        Some(app_a),
+        ActivityState::Active,
+        1_000,
+        5_000,
+        ObservationQuality::Observed,
+    ))
+    .expect("iv2 A");
+    let clamped = iv2.flush(session_id, 3_000);
+    assert_eq!(clamped.len(), 1);
+    assert_eq!((clamped[0].start_ms, clamped[0].end_ms), (1_000, 3_000));
+
+    let mut iv3 = SessionIntervalizer::new(1_000);
+    iv3.accept(make_event(
+        session_id,
+        consent_id,
+        Some(app_a),
+        ActivityState::Active,
+        1_000,
+        5_000,
+        ObservationQuality::Observed,
+    ))
+    .expect("iv3 A");
+    assert!(iv3.flush(session_id, 1_000).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn apply_user_only_acl_sets_protected_dacl_for_sy_and_current_user_only() {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+        GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenUser, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let guard = TempDirGuard(temp_dir("acl-verify"));
+    apply_user_only_acl(&guard.0).expect("aplicar ACL");
+
+    // Descobre SID do usuário corrente.
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.expect("token");
+    let mut needed = 0u32;
+    let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed) };
+    let mut buf = vec![0u8; needed as usize];
+    unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr().cast::<c_void>()),
+            needed,
+            &mut needed,
+        )
+    }
+    .expect("TokenUser");
+    let user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
+    let mut sid_pwstr = PWSTR::null();
+    unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid_pwstr) }.expect("sid string");
+    let user_sid = unsafe { sid_pwstr.to_string() }.expect("utf8 sid");
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(sid_pwstr.0.cast::<c_void>())));
+        let _ = CloseHandle(token);
+    }
+
+    // Lê a DACL real do diretório via GetNamedSecurityInfoW.
+    let path_wide: Vec<u16> = guard
+        .0
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            PCWSTR(path_wide.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            &mut sd,
+        )
+    };
+    assert_eq!(status.0, 0, "GetNamedSecurityInfoW falhou");
+
+    let mut sddl_pwstr = PWSTR::null();
+    let mut sddl_len = 0u32;
+    unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut sddl_pwstr,
+            Some(&mut sddl_len),
+        )
+    }
+    .expect("ConvertSecurityDescriptorToStringSecurityDescriptorW");
+    let sddl = unsafe { sddl_pwstr.to_string() }.expect("utf8 sddl");
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(sddl_pwstr.0.cast::<c_void>())));
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+    }
+
+    assert!(
+        sddl.starts_with("D:P"),
+        "DACL deve ser protegida (D:P): {sddl}"
+    );
+    let aces: Vec<&str> = sddl
+        .split('(')
+        .skip(1)
+        .map(|s| s.trim_end_matches(')'))
+        .collect();
+    assert_eq!(
+        aces.len(),
+        2,
+        "esperava exatamente 2 ACEs (SY e usuário): {sddl}"
+    );
+    assert!(
+        aces.iter().any(|ace| ace.ends_with(";;;SY")),
+        "faltou ACE SY: {sddl}"
+    );
+    let user_suffix = format!(";;;{user_sid}");
+    assert!(
+        aces.iter().any(|ace| ace.ends_with(&user_suffix)),
+        "faltou ACE do usuário corrente ({user_sid}): {sddl}"
     );
 }
 
