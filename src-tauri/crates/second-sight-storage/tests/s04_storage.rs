@@ -1522,3 +1522,167 @@ fn static_scan_forbids_process_network_and_input_injection() {
         }
     }
 }
+
+#[test]
+fn n2_delete_app_after_interval_retention_and_strict_schema_defenses() {
+    let dir_path = temp_dir("n2-retention-schema");
+    let _guard = TempDirGuard(dir_path.clone());
+    let db_path = dir_path.join("second_sight.db");
+    let storage = Storage::open(&db_path).expect("open storage");
+
+    let editor = make_profile("editor", "Editor");
+    let explorer = make_profile("explorer", "Explorer");
+    storage.upsert_app_profile(&editor).expect("upsert editor");
+    storage
+        .upsert_app_profile(&explorer)
+        .expect("upsert explorer");
+
+    // Sessão de 10 dias atrás: retenção Days30 apaga intervalos (>7d), mas mantém agregados/oportunidades.
+    let consent = make_consent(&[editor.id, explorer.id]);
+    let consent_id = consent.id;
+    let session_id = Uuid::new_v4();
+    let old_start = "2026-12-10T10:00:00Z";
+    let now_utc = "2026-12-20T10:00:00Z";
+    storage
+        .insert_consent_record(&consent)
+        .expect("insert consent");
+    storage
+        .create_session(&StoredSession {
+            id: session_id,
+            consent_id,
+            state: SessionState::Off,
+            started_at: old_start.to_owned(),
+            ended_at: Some("2026-12-10T10:30:00Z".to_owned()),
+            planned_ms: 1_800_000,
+            last_heartbeat_ms: 10_000,
+            stop_reason: Some(StopReason::UserStopped),
+        })
+        .expect("create session");
+
+    let iv1 = Uuid::new_v4();
+    let iv2 = Uuid::new_v4();
+    storage
+        .insert_intervals(&[
+            ActivityInterval {
+                id: iv1,
+                session_id,
+                app_id: Some(editor.id),
+                start_ms: 0,
+                end_ms: 5_000,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            },
+            ActivityInterval {
+                id: iv2,
+                session_id,
+                app_id: Some(explorer.id),
+                start_ms: 5_000,
+                end_ms: 10_000,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            },
+        ])
+        .expect("insert intervals");
+    storage
+        .rebuild_session_aggregates(session_id)
+        .expect("rebuild aggregates");
+
+    // Insere regra, oportunidade e evidência ligadas à sessão.
+    let rule_id = Uuid::new_v4().as_hyphenated().to_string();
+    let opp_id = Uuid::new_v4().as_hyphenated().to_string();
+    let ev_id = Uuid::new_v4().as_hyphenated().to_string();
+    {
+        let raw = Connection::open(&db_path).expect("raw conn");
+        raw.execute(
+            "INSERT INTO rule_versions (id, rule_key, version, parameters_json, enabled)
+             VALUES (?1, 'switch_pair', 1, '{}', 1)",
+            [&rule_id],
+        )
+        .expect("rule");
+        raw.execute(
+            "INSERT INTO opportunities (id, rule_version_id, session_id, kind, hypothesis, confidence, status, created_at)
+             VALUES (?1, ?2, ?3, 'switch_pair', 'editor <-> explorer', 'medium', 'candidate', ?4)",
+            rusqlite::params![&opp_id, &rule_id, session_id.as_hyphenated().to_string(), old_start],
+        )
+        .expect("opp");
+        raw.execute(
+            "INSERT INTO opportunity_evidence (id, opportunity_id, observation_kind, interval_ids_json, count, coverage_bps, bounded_range)
+             VALUES (?1, ?2, 'transition', ?3, 1, 10000, '0..10000')",
+            rusqlite::params![&ev_id, &opp_id, format!("[\"{}\",\"{}\"]", iv1.as_hyphenated(), iv2.as_hyphenated())],
+        )
+        .expect("evidence");
+    }
+
+    // 1. Retenção Days30 remove intervalos (>7d), mantendo agregados e oportunidades (<30d).
+    let ret = storage
+        .apply_retention(RetentionPolicy::Days30, now_utc, None)
+        .expect("retention 30d");
+    assert_eq!(ret.deleted_intervals, 2);
+    assert_eq!(ret.deleted_aggregates, 0);
+    assert_eq!(ret.deleted_opportunities, 0);
+
+    // 2. DeleteScope::App após retenção de intervalos DEVE propagar para oportunidades e evidências (B5/N2).
+    let del = storage
+        .delete(DeleteScope::App { app_id: editor.id }, true)
+        .expect("delete editor");
+    assert_eq!(del.deleted_opportunities, 1);
+    {
+        let raw = Connection::open(&db_path).expect("raw conn");
+        let opp_cnt: i64 = raw
+            .query_row("SELECT COUNT(*) FROM opportunities", [], |r| r.get(0))
+            .expect("opp cnt");
+        let ev_cnt: i64 = raw
+            .query_row("SELECT COUNT(*) FROM opportunity_evidence", [], |r| {
+                r.get(0)
+            })
+            .expect("ev cnt");
+        assert_eq!(opp_cnt, 0);
+        assert_eq!(ev_cnt, 0);
+    }
+
+    // 3. Defesa própria em upsert_app_profile (app incerto e label com caminho) e privacy_audit (policy_version livre).
+    let uncertain = make_profile("CANARY_TITLE_SECRET_991", "SafeLabel");
+    assert_eq!(
+        storage.upsert_app_profile(&uncertain).unwrap_err().code,
+        ErrorCode::DeniedScope
+    );
+    let bad_label = make_profile("editor", r"C:\Secret\CANARY_PATH_C_SECRET_664");
+    assert_eq!(
+        storage.upsert_app_profile(&bad_label).unwrap_err().code,
+        ErrorCode::DeniedScope
+    );
+    assert_eq!(
+        storage
+            .append_privacy_audit("privacy_delete", "ok", "texto livre proibido")
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
+
+    // 4. Restore estrito rejeita trigger adulterado para SELECT 1 e coluna extra window_title.
+    let tampered_trigger_path = dir_path.join("tampered_trigger.db");
+    storage
+        .backup_to(&tampered_trigger_path)
+        .expect("backup for trigger tamper");
+    {
+        let raw = Connection::open(&tampered_trigger_path).expect("open tampered trigger");
+        raw.execute_batch(
+            "DROP TRIGGER trg_activity_intervals_no_overlap_insert;
+             CREATE TRIGGER trg_activity_intervals_no_overlap_insert
+             BEFORE INSERT ON activity_intervals BEGIN SELECT 1; END;",
+        )
+        .expect("tamper trigger");
+    }
+    assert!(storage.restore_from(&tampered_trigger_path).is_err());
+
+    let tampered_col_path = dir_path.join("tampered_col.db");
+    storage
+        .backup_to(&tampered_col_path)
+        .expect("backup for col tamper");
+    {
+        let raw = Connection::open(&tampered_col_path).expect("open tampered col");
+        raw.execute_batch("ALTER TABLE activity_intervals ADD COLUMN window_title TEXT;")
+            .expect("add forbidden col");
+    }
+    assert!(storage.restore_from(&tampered_col_path).is_err());
+}

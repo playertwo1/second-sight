@@ -83,6 +83,7 @@ impl<C: MonotonicClock> WindowsActivitySource<C> {
         &self,
         session_id: Uuid,
         started_at_ms: Option<u64>,
+        last_heartbeat_ms: u64,
         now_ms: u64,
     ) -> (u64, u64) {
         let mut tracker = self
@@ -100,7 +101,10 @@ impl<C: MonotonicClock> WindowsActivitySource<C> {
             }
         };
         let rel_now = now_ms.saturating_sub(origin_ms);
-        let start_ms = last_rel_end_ms;
+        // Se houve pausa e retomada (`resume` atualiza `last_heartbeat_ms`), avança o início
+        // para o instante da retomada para que o `Intervalizer` emita a lacuna anônima (`AC09`).
+        let resume_rel = last_heartbeat_ms.saturating_sub(origin_ms);
+        let start_ms = last_rel_end_ms.max(resume_rel);
         let end_ms = rel_now.max(start_ms.saturating_add(1));
         *tracker = Some((session_id, origin_ms, end_ms));
         (start_ms, end_ms)
@@ -144,6 +148,11 @@ impl<C: MonotonicClock> ActivitySource for WindowsActivitySource<C> {
         };
 
         let now_ms = self.clock.now_ms();
+        let live_hb_ms = self
+            .consent
+            .snapshot()
+            .last_heartbeat_ms
+            .max(snapshot.last_heartbeat_ms);
         let os_state = self.consent.effective_os_state();
 
         match raw_app {
@@ -172,8 +181,12 @@ impl<C: MonotonicClock> ActivitySource for WindowsActivitySource<C> {
                         } else {
                             ObservationQuality::Observed
                         };
-                        let (start_ms, end_ms) =
-                            self.next_interval(session_id, snapshot.started_at_ms, now_ms);
+                        let (start_ms, end_ms) = self.next_interval(
+                            session_id,
+                            snapshot.started_at_ms,
+                            live_hb_ms,
+                            now_ms,
+                        );
                         Ok(Some(MinimumActivityEvent {
                             schema_version: SCHEMA_VERSION,
                             session_id,
@@ -189,8 +202,12 @@ impl<C: MonotonicClock> ActivitySource for WindowsActivitySource<C> {
                         reason: ErrorCode::DeniedScope,
                     } => {
                         // App bloqueado ou incerto gera lacuna anônima sem identidade (AC02/AC07).
-                        let (start_ms, end_ms) =
-                            self.next_interval(session_id, snapshot.started_at_ms, now_ms);
+                        let (start_ms, end_ms) = self.next_interval(
+                            session_id,
+                            snapshot.started_at_ms,
+                            live_hb_ms,
+                            now_ms,
+                        );
                         Ok(Some(MinimumActivityEvent {
                             schema_version: SCHEMA_VERSION,
                             session_id,
@@ -211,7 +228,7 @@ impl<C: MonotonicClock> ActivitySource for WindowsActivitySource<C> {
                     return Ok(None);
                 }
                 let (start_ms, end_ms) =
-                    self.next_interval(session_id, snapshot.started_at_ms, now_ms);
+                    self.next_interval(session_id, snapshot.started_at_ms, live_hb_ms, now_ms);
                 Ok(Some(MinimumActivityEvent {
                     schema_version: SCHEMA_VERSION,
                     session_id,

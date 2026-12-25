@@ -96,6 +96,14 @@ impl Storage {
                     [&agg_cutoff],
                 )
                 .map_err(|e| map_sqlite_err(&e))?;
+
+                deleted_opportunities +=
+                    tx.execute(
+                        "DELETE FROM opportunities
+                         WHERE session_id IN (SELECT id FROM sessions WHERE started_at < ?1)",
+                        [&agg_cutoff],
+                    )
+                    .map_err(|e| map_sqlite_err(&e))? as u64;
             }
         }
 
@@ -213,6 +221,26 @@ impl PrivacyService for Storage {
                         (sessions, iv_ids)
                     };
 
+                    let mut sessions_with_intervals = BTreeSet::new();
+                    for sess_id in &affected_sessions {
+                        sessions_with_intervals.insert(sess_id.clone());
+                    }
+
+                    {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT DISTINCT session_id FROM session_aggregates
+                                 WHERE app_id = ?1",
+                            )
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        let rows = stmt
+                            .query_map([&aid], |r| r.get::<_, String>(0))
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        for row in rows {
+                            affected_sessions.insert(row.map_err(|e| map_sqlite_err(&e))?);
+                        }
+                    }
+
                     {
                         let mut stmt = tx
                             .prepare(
@@ -229,8 +257,10 @@ impl PrivacyService for Storage {
                     }
 
                     // 2. Remove opportunity_evidence e opportunities referenciando
-                    //    intervalos do app (feedback cai via ON DELETE CASCADE).
-                    let (evidence_ids_to_delete, opp_ids_to_delete): (
+                    //    intervalos do app (quando ainda presentes) e, de forma conservadora,
+                    //    oportunidades de sessões onde o app aparece em agregados/transições
+                    //    mas cujos intervalos brutos já expiraram na retenção de 7 dias (`AC17`).
+                    let (mut evidence_ids_to_delete, mut opp_ids_to_delete): (
                         BTreeSet<String>,
                         BTreeSet<String>,
                     ) = if affected_interval_ids.is_empty() {
@@ -270,6 +300,34 @@ impl PrivacyService for Storage {
                         }
                         (ev_ids, opp_ids)
                     };
+
+                    for sess_id in &affected_sessions {
+                        if !sessions_with_intervals.contains(sess_id) {
+                            let mut stmt = tx
+                                .prepare("SELECT id FROM opportunities WHERE session_id = ?1")
+                                .map_err(|e| map_sqlite_err(&e))?;
+                            let rows = stmt
+                                .query_map([sess_id], |r| r.get::<_, String>(0))
+                                .map_err(|e| map_sqlite_err(&e))?;
+                            for row in rows {
+                                opp_ids_to_delete.insert(row.map_err(|e| map_sqlite_err(&e))?);
+                            }
+                        }
+                    }
+
+                    for opp_id in &opp_ids_to_delete {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT id FROM opportunity_evidence WHERE opportunity_id = ?1",
+                            )
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        let rows = stmt
+                            .query_map([opp_id], |r| r.get::<_, String>(0))
+                            .map_err(|e| map_sqlite_err(&e))?;
+                        for row in rows {
+                            evidence_ids_to_delete.insert(row.map_err(|e| map_sqlite_err(&e))?);
+                        }
+                    }
 
                     for ev_id in &evidence_ids_to_delete {
                         tx.execute("DELETE FROM opportunity_evidence WHERE id = ?1", [ev_id])

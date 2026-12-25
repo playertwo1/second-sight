@@ -698,3 +698,57 @@ fn b6_panic_in_on_event_forces_safe_off_without_deadlock() {
     assert_eq!(snap.stop_reason, Some(StopReason::SensorError));
     sampler.stop();
 }
+
+#[test]
+fn n1_pause_span_leaves_gap_for_intervalizer_and_is_not_attributed_to_app() {
+    let (clock, consent, snap) = setup_active_session(&["editor"]);
+    let session_id = snap.session_id.expect("session_id");
+    let sensor = Arc::new(MockSensor::new(Some("editor.exe"), 100));
+    let source = WindowsActivitySource::with_default_idle(
+        Arc::clone(&consent),
+        Arc::clone(&sensor) as Arc<dyn SensorReader + Send + Sync>,
+        Arc::new(SharedFakeClock(Arc::clone(&clock))),
+    );
+
+    // 5 leituras de 1s antes da pausa → [0..5000].
+    let mut last_before_pause = None;
+    for _ in 0..5 {
+        clock.advance_ms(1_000);
+        let ev = source
+            .read(&consent.snapshot())
+            .expect("read before pause")
+            .expect("event before pause");
+        assert!(ev.end_ms > ev.start_ms);
+        last_before_pause = Some(ev);
+    }
+    let last_before_pause = last_before_pause.expect("at least one event");
+    assert_eq!(last_before_pause.end_ms, 5_000);
+
+    // Pausa por 600s: durante a pausa não emite nada.
+    let paused = consent
+        .pause(Uuid::new_v4(), session_id)
+        .expect("pause session");
+    assert_eq!(paused.state, SessionState::Paused);
+    clock.advance_ms(600_000);
+    assert!(source
+        .read(&consent.snapshot())
+        .expect("read during pause")
+        .is_none());
+
+    // Retoma e avança 1s: o primeiro evento deve começar no instante da retomada (605_000..606_000),
+    // deixando o vão de 600_000 ms para o Intervalizer emitir como Unobserved/Gap (AC09).
+    let resumed = consent
+        .resume(Uuid::new_v4(), session_id)
+        .expect("resume session");
+    assert_eq!(resumed.state, SessionState::ActiveMetadata);
+    clock.advance_ms(1_000);
+    let after_resume = source
+        .read(&resumed)
+        .expect("read after resume")
+        .expect("event after resume");
+    assert_eq!(after_resume.state, ActivityState::Active);
+    assert!(after_resume.app_id.is_some());
+    assert_eq!(after_resume.start_ms, 605_000);
+    assert_eq!(after_resume.end_ms, 606_000);
+    assert_eq!(after_resume.end_ms - after_resume.start_ms, 1_000);
+}

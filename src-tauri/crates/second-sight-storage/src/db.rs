@@ -6,8 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use second_sight_core::{
-    normalize_app_key, ActivityInterval, ActivityState, AppProfile, ConsentMode, ConsentRecord,
-    DomainError, HardDenyList, ObservationQuality, OpaqueAppId, SessionState, StopReason,
+    classify_app, normalize_app_key, ActivityInterval, ActivityState, AppClassification,
+    AppProfile, ConsentMode, ConsentRecord, DomainError, HardDenyList, ObservationQuality,
+    OpaqueAppId, SessionState, StopReason,
 };
 use uuid::Uuid;
 
@@ -99,6 +100,7 @@ impl Storage {
     /// chamados diretamente fora do `PolicyEngine`.
     pub fn upsert_app_profile(&self, profile: &AppProfile) -> Result<(), DomainError> {
         validate_app_key_for_storage(&profile.app_key)?;
+        validate_app_label_for_storage(&profile.label)?;
         let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO app_profiles (id, app_key, label, consent_scope, enabled, created_at)
@@ -272,14 +274,14 @@ impl Storage {
         tx.execute(
             "DELETE FROM activity_intervals
              WHERE session_id = ?1 AND start_ms >= ?2",
-            params![&sid, last_heartbeat_ms as i64],
+            params![&sid, effective_hb_ms as i64],
         )
         .map_err(|e| map_sqlite_err(&e))?;
         tx.execute(
             "UPDATE activity_intervals
              SET end_ms = ?1
              WHERE session_id = ?2 AND end_ms > ?1",
-            params![last_heartbeat_ms as i64, &sid],
+            params![effective_hb_ms as i64, &sid],
         )
         .map_err(|e| map_sqlite_err(&e))?;
 
@@ -428,9 +430,12 @@ impl Storage {
         result: &str,
         policy_version: &str,
     ) -> Result<Uuid, DomainError> {
-        if !is_valid_audit_token(action) || !is_valid_audit_token(result) {
+        if !is_valid_audit_token(action)
+            || !is_valid_audit_token(result)
+            || !is_valid_policy_version(policy_version)
+        {
             return Err(DomainError::invalid_input(
-                "ação ou resultado de auditoria deve ser token curto [a-z0-9_]",
+                "campos de auditoria devem usar apenas tokens permitidos",
             ));
         }
         let id = Uuid::new_v4();
@@ -540,18 +545,41 @@ fn validate_app_key_for_storage(raw: &str) -> Result<String, DomainError> {
     let normalized = normalize_app_key(raw).ok_or_else(|| {
         DomainError::denied_scope("chave de aplicativo inválida ou não permitida")
     })?;
-    if HardDenyList::is_denied(&normalized) || HardDenyList::is_denied(raw) {
+    if HardDenyList::is_denied(&normalized)
+        || HardDenyList::is_denied(raw)
+        || classify_app(&normalized) != AppClassification::KnownSafe
+    {
         return Err(DomainError::denied_scope(
-            "aplicativo bloqueado pela política de privacidade",
+            "aplicativo bloqueado ou com classificação incerta negado pela política",
         ));
     }
     Ok(normalized)
+}
+
+fn validate_app_label_for_storage(label: &str) -> Result<(), DomainError> {
+    let trimmed = label.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed.contains(['/', '\\', ':', '?', '#', '@'])
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(DomainError::denied_scope(
+            "rótulo de aplicativo inválido ou com caracteres proibidos",
+        ));
+    }
+    Ok(())
 }
 
 fn is_valid_audit_token(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_valid_policy_version(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 // -----------------------------------------------------------------------------

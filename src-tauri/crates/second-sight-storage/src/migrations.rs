@@ -89,8 +89,30 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), DomainError> {
     Ok(())
 }
 
+fn build_reference_connection() -> Result<Connection, DomainError> {
+    let mut reference = Connection::open_in_memory().map_err(|e| map_sqlite_err(&e))?;
+    run_migrations(&mut reference)?;
+    Ok(reference)
+}
+
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, DomainError> {
+    let pragma = format!("PRAGMA table_info(\"{table}\");");
+    let mut stmt = conn.prepare(&pragma).map_err(|e| map_sqlite_err(&e))?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| map_sqlite_err(&e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_sqlite_err(&e))?;
+    Ok(cols)
+}
+
+fn normalize_sql(sql: &str) -> String {
+    sql.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Verifica se o banco contém **exatamente** as 18 tabelas de domínio e
-/// `schema_migrations`, rejeitando tabelas ausentes ou extras (ex.: `screenshots`).
+/// `schema_migrations`, com as mesmas colunas do schema oficial (rejeitando
+/// tabelas ou colunas extras como `screenshots` ou `window_title`).
 pub fn verify_domain_tables(conn: &Connection) -> Result<(), DomainError> {
     let mut stmt = conn
         .prepare(
@@ -112,23 +134,44 @@ pub fn verify_domain_tables(conn: &Connection) -> Result<(), DomainError> {
             "schema local incompleto, alterado ou com tabelas inesperadas",
         ));
     }
+
+    let reference = build_reference_connection()?;
+    for table in &expected {
+        if table_columns(conn, table)? != table_columns(&reference, table)? {
+            return Err(DomainError::policy_unavailable(
+                "colunas de tabela divergem do schema oficial do Second Sight",
+            ));
+        }
+    }
     Ok(())
 }
 
-/// Verifica se os triggers obrigatórios de não sobreposição estão presentes.
+/// Verifica se os triggers obrigatórios de não sobreposição estão presentes e
+/// mantêm a definição SQL exata do schema oficial.
 pub fn verify_required_triggers(conn: &Connection) -> Result<(), DomainError> {
+    let reference = build_reference_connection()?;
     for trigger in REQUIRED_TRIGGERS {
-        let exists: bool = conn
+        let expected_sql: String = reference
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?1)",
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
                 [trigger],
                 |row| row.get(0),
             )
             .map_err(|e| map_sqlite_err(&e))?;
-        if !exists {
-            return Err(DomainError::policy_unavailable(
-                "trigger obrigatório de integridade ausente no schema local",
-            ));
+        let actual_sql: Option<String> = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+                [trigger],
+                |row| row.get(0),
+            )
+            .ok();
+        match actual_sql {
+            Some(sql) if normalize_sql(&sql) == normalize_sql(&expected_sql) => {}
+            _ => {
+                return Err(DomainError::policy_unavailable(
+                    "trigger obrigatório de integridade ausente ou adulterado no schema local",
+                ));
+            }
         }
     }
     Ok(())
