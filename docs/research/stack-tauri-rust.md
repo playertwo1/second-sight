@@ -4,7 +4,7 @@
 - **Fonte dos metadados:** API pública do `crates.io` (`crates.io/api/v1/crates/*`) e `npm view` no registro oficial npm em `2026-12-25`.
 - **Licença do projeto:** **MIT** ([`LICENSE`](../../LICENSE)) — compatível com todas as dependências abaixo (`MIT`, `Apache-2.0` e `Apache-2.0 OR MIT`).
 
-> **Nota sobre benchmarks de runtime:** consumo de CPU/RAM combinado (processo Rust + WebView2) e acessibilidade com NVDA/Narrator serão medidos sobre o workspace executável e fixture sintética em `S01` (`baseline-f0.md`) e `S06–S08`. Nenhum número de runtime é fabricado neste documento.
+> **Nota sobre benchmarks de runtime:** consumo de CPU/RAM combinado (processo Rust + WebView2) e acessibilidade com NVDA/Narrator serão medidos sobre o workspace executável e fixture sintética em `S01` (`baseline-f0.md`, `10 min` em `S01.5`), `S07–S09` (UI e acessibilidade) e `S10` (`benchmarks-mvp.md`, `30 min` em `S10.4` e validação final `S10.5`). Nenhum número de runtime é fabricado neste documento.
 
 ---
 
@@ -28,7 +28,7 @@
     - **Zero shell genérico:** não instalar `tauri-plugin-shell` nem permitir execução de comandos arbitrários.
     - **Zero filesystem irrestrito:** não conceder `fs:allow-*` genérico ao frontend; leitura/escrita passa pelo backend Rust (`PolicyEngine` + `second-sight-export` com preview/consentimento).
     - **Capabilities mínimas em `src-tauri/capabilities/`:** apenas comandos explicitamente declarados e eventos de janela/tray necessários.
-  - **Risco RAM / WebView2:** risco principal para o orçamento `≤ 250 MiB`. Mitigação planejada: fechar/ocultar janela para o tray mantendo apenas o backend Rust ativo durante observação prolongada, e validar no benchmark de 30 min em `S01` (`baseline-f0.md`).
+  - **Risco RAM / WebView2:** risco principal para o orçamento `≤ 250 MiB`. Mitigação planejada: fechar/ocultar janela para o tray mantendo apenas o backend Rust ativo durante observação prolongada, validar no baseline de `10 min` em `S01.5` (`baseline-f0.md`) e confirmar na sessão completa de `30 min` em `S10.4` (`benchmarks-mvp.md`).
   - **Single instance:** garante uma única instância por usuário interativo (`AC06` / §5).
 
 - **`windows` (`0.101.0`):**
@@ -40,7 +40,7 @@
 - **`rusqlite` (`0.44.0`, feature `bundled`):**
   - **Windows 11 sem admin:** Sim; SQLite compilado estaticamente sem depender de DLL externa.
   - **Segurança e retenção:** `PRAGMA journal_mode = WAL`, `foreign_keys = ON`, `secure_delete = ON`, `busy_timeout = 5000`, `wal_checkpoint(TRUNCATE)` e `VACUUM` após exclusão (`ADR-002`).
-  - **Performance:** validar consultas de dashboard (`p95 ≤ 500 ms`) em base sintética de 30 dias em `S03`/`S09`.
+  - **Performance:** validar consultas de dashboard (`p95 ≤ 500 ms`) em `S04` e na carga sintética de 30 dias em `S10` (`S10.3`).
 
 ---
 
@@ -63,14 +63,15 @@
 - Fixar todas as versões exatas via `package-lock.json` em `S01` (sem scripts de instalação não revisados).
 - Avaliar compatibilidade de `typescript 7.1.2` e `vite 8.4.6` com plugins do ecossistema React/Tailwind/Vitest durante o bootstrap de `S01` (se houver incompatibilidade de peer dependency, registrar pin estável no `package-lock.json` e atualizar este doc).
 - `Playwright` e `Vitest` executam **exclusivamente** contra fixtures sintéticas locais — nunca tocar no desktop real do usuário.
-- Garantir acessibilidade (teclado, foco, alto contraste, `prefers-reduced-motion`, DPI 100–200%, NVDA/Narrator) no WebView2 durante `S06–S08`.
+- Garantir acessibilidade (teclado, foco, alto contraste, `prefers-reduced-motion`, DPI 100–200%, NVDA/Narrator) no WebView2 durante `S07–S09`, com validação final em `S10.5`.
 
 ---
 
 ## 3. Verificação de Compatibilidade de Licenças
 
 - Projeto Second Sight: **`MIT`** ([`LICENSE`](../../LICENSE)).
-- Dependências adotadas: apenas **`MIT`**, **`Apache-2.0`** e dual **`Apache-2.0 OR MIT`**.
+- **Dependências diretas auditadas em `S00`:** apenas **`MIT`**, **`Apache-2.0`** e dual **`Apache-2.0 OR MIT`**.
+- **Dependências transitivas (a consolidar via lockfiles em `S01` e SBOM em `S10`):** o grafo do Tauri `2.13.1` inclui crates sob **`MPL-2.0`** (ex.: `cssparser`, `selectors`, `dtoa-short`, `option-ext`) e o grafo Vite/Tailwind v4 inclui `lightningcss` (`MPL-2.0`). Como copyleft fraco por arquivo sem modificação de código-fonte desses componentes, são compatíveis com distribuição sob `MIT`, mas devem constar explicitamente na auditoria dos lockfiles (`S01`) e na SBOM (`docs/security/sbom-mvp.json`, `S10.6`).
 - **Nenhuma** dependência GPL/AGPL ou licença restritiva incompatível foi aprovada.
 
 ---

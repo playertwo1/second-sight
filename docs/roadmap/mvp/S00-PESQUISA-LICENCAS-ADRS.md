@@ -17,6 +17,7 @@
 - Commit integrado: `f1eac12` (`docs(s00): auditar referencias, stack ADR-001, licenca MIT e aprovar ADRs 002-004`).
 - Integridade normativa: `git diff 17d84a5 -- docs/SPEC.md docs/referencias/` → vazio (`PASS`).
 - Arquivos auditados: `LICENSE`, `docs/research/{README,ambiente,referencias-spec,stack-tauri-rust}.md`, `docs/adr/{README,ADR-002,ADR-003,ADR-004}.md`.
+- Correção pós-auditoria `claude-opus-5-6` (`high`): cobertura integral `16/16` de `docs/SPEC.md` §14 (adicionada `Microsoft Learn: Windows App SDK`), commit/licença verificados para `WindowsAppSDK-Samples@a2ad205ac9a4` (`MIT`) e `dotnet/efcore@633708bd1578` (`MIT`), data de commit corrigida em `Windows.UI.Composition-Win32-Samples@ee50e2ea137d` (`2023-01-10`), alinhamento de fatias (`S04`/`S10` e `S07–S09`) e durações (`10 min` em `S01.5` / `30 min` em `S10.4`), nota sobre dependências transitivas `MPL-2.0` (`Cargo.lock`/`package-lock.json` em `S01` e SBOM em `S10`), remoção do hostname em `ambiente.md`, e registro da aprovação do proprietário (MIT + ADRs `002–004` com `visual_spike = OFF`) em 24/12/2026 (horário local) / 25/12/2026 (UTC).
 
 ## Aceite (`CP0`)
 - 100% dos itens em `docs/research/README.md` com decisão explícita (`ADOTAR`, `REJEITAR` ou `ADIAR`), versão exata e licença verificada.

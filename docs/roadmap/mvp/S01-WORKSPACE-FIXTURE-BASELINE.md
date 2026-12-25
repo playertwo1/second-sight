@@ -1,6 +1,6 @@
 # S01 — Workspace, Fixture Sintético e Spike Baseline
 
-**Estado:** Não iniciada. **Checkpoint:** `CP1`. **PR:** `PR-01b`. **Índice:** [MVP](../MVP.md).
+**Estado:** Em andamento. **Checkpoint:** `CP1`. **PR:** `PR-01b`. **Índice:** [MVP](../MVP.md).
 
 **Resultado:** Workspace modular Tauri v2 + Rust + React/TS compilando limpo, app fixture sintético com strings-canário funcional e spike mínimo provando `OFF`, `pause`, `lock` e baseline de CPU/RAM.
 

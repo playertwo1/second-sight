@@ -4,7 +4,7 @@
 - **Fonte dos metadados:** consultas públicas à API do GitHub (`api.github.com`), `sqlite.org` e documentação oficial Microsoft Learn em `2026-12-25`.
 - **Escopo:** auditar todos os candidatos listados em [`docs/SPEC.md`](../SPEC.md) §14, fixar versão/tag/commit real, licença, superfície de privilégio, dados acessados, comportamento em lock/sleep/crash, o que **não** copiar e decisão explícita (`ADOTAR`, `REJEITAR` ou `ADIAR`).
 
-> **Nota sobre benchmarks de runtime:** impacto de CPU/RAM em execução real não se aplica a referências documentais/estudos conceituais e será medido para a stack adotada em `S01` (`baseline-f0.md`). Nenhum repositório externo foi clonado ou executado sobre o desktop real do usuário.
+> **Nota sobre benchmarks e escopo F0:** impacto de CPU/RAM em execução real não se aplica a referências documentais/estudos conceituais e será medido para a stack adotada em `S01` (`baseline-f0.md`, `10 min`) e `S10` (`benchmarks-mvp.md`, `30 min`). Nenhum repositório externo foi clonado ou executado sobre o desktop real do usuário. A análise detalhada de issues e smoke em VM descartável foi explicitamente dispensada em `S00` para itens puramente documentais ou rejeitados pela `ADR-001`, ficando concentrada na fixture sintética Windows 11 local da stack adotada a partir de `S01`.
 
 ---
 
@@ -15,7 +15,7 @@
 | **ActivityWatch** (`ActivityWatch/activitywatch`) | `v0.14.5` · `master@fefc4636105a` (push `2026-12-24`) | `MPL-2.0` | **ADOTAR** *(estudo conceitual apenas; sem copiar código/UI)* |
 | **ActivityWatch Docs** (`ActivityWatch/docs`) | `master@2b6693da5a78` (push `2026-12-23`) | Não declarada no repo (`none`) | **ADOTAR** *(somente estudo de modelo de intervalos)* |
 | **PowerToys** (`microsoft/PowerToys`) | `v0.103.3551` · `main@0aadbb8c8229` (push `2026-12-25`) | `MIT` | **ADOTAR** *(somente referência UX de ensino de atalhos)* |
-| **Windows.UI.Composition-Win32-Samples** | sem release · `master@ee50e2ea137d` (push `2023-11-01`) | `MIT` | **ADIAR** *(uso restrito ao spike visual isolado `PR-10`)* |
+| **Windows.UI.Composition-Win32-Samples** | sem release · `master@ee50e2ea137d` (commit `2023-01-10`; push `2023-11-01`) | `MIT` | **ADIAR** *(uso restrito ao spike visual isolado `PR-10`)* |
 | **Microsoft Learn: Screen capture** | Documentação viva (não versionada em tag) | Docs Microsoft | **ADIAR** *(uso restrito ao spike visual `PR-10`)* |
 | **Microsoft Learn: GetLastInputInfo** | API Win32 `winuser` (documentação viva) | Docs Microsoft | **ADOTAR** *(via crate `windows` em `second-sight-platform`)* |
 | **Microsoft Learn: UI Automation** | API Win32 `winauto` (documentação viva) | Docs Microsoft | **REJEITAR** *(coleta em apps reais)* / **ADIAR** *(testes em fixture)* |
@@ -46,7 +46,7 @@
 - **Decisão:** **ADOTAR** apenas como referência de UX para ensino e documentação textual de atalhos verificados.
 
 ### 2.3 Windows.UI.Composition-Win32-Samples
-- **Versão / Commit:** `microsoft/Windows.UI.Composition-Win32-Samples`, `master@ee50e2ea137d` (`2023-11-01`, sem tag de release).
+- **Versão / Commit:** `microsoft/Windows.UI.Composition-Win32-Samples`, `master@ee50e2ea137d` (commit em `2023-01-10`, último push em `2023-11-01`, sem tag de release).
 - **Licença e atribuição:** `MIT`.
 - **Suporte Windows 11 sem admin:** Sim (API `Windows.Graphics.Capture` disponível em sessão interativa com picker do usuário).
 - **Superfície de privilégio e dados acessados:** Captura de janela ou monitor selecionado via `GraphicsCapturePicker`, com borda/indicador nativo do Windows 11.
@@ -117,10 +117,11 @@ A [`ADR-001`](../adr/ADR-001-stack-tauri-rust-react.md) substituiu a stack inici
 | Referência | Versão / Commit verificado (2026-12-25) | Licença (SPDX) | Decisão | Motivo |
 |---|---|---|---|---|
 | `microsoft/WindowsAppSDK` | `v2.7.2` · `main@188f36c9a145` | `MIT` | **REJEITAR** *(substituída pela `ADR-001`)* | WinUI 3 substituído por Tauri v2 + WebView2 |
-| `microsoft/WindowsAppSDK-Samples` | Não consultado (fora da stack) | N/A | **REJEITAR** *(substituída pela `ADR-001`)* | Exemplos WinUI 3 não aplicáveis ao core Rust/React |
+| `microsoft/WindowsAppSDK-Samples` | `main@a2ad205ac9a4` (commit `2026-12-23`) | `MIT` | **REJEITAR** *(substituída pela `ADR-001`)* | Exemplos WinUI 3 não aplicáveis ao core Rust/React |
+| `Microsoft Learn: Windows App SDK` | Documentação viva (não versionada em tag) | Docs Microsoft | **REJEITAR** *(substituída pela `ADR-001`)* | Documentação de distribuição do WinUI 3 substituída por Tauri v2 (`learn.microsoft.com/en-us/windows/apps/windows-app-sdk/`) |
 | `FlaUI/FlaUI` | `v5.0.0` · `main@fd7cc64ab019` | `MIT` | **REJEITAR** *(substituída pela `ADR-001`)* | Testes E2E da UI usarão Vitest + Playwright em fixture |
 | `CommunityToolkit/dotnet` | `v8.4.2` · `main@b135626dd54d` | `NOASSERTION` (repo multi-licença .NET) | **REJEITAR** *(substituída pela `ADR-001`)* | MVVM .NET não aplicável |
-| `dotnet/efcore` | `v10.0.16` (commit `head` não retornado pela API) | `MIT` | **REJEITAR** *(substituída pela `ADR-001`)* | Persistência usa `rusqlite` com migrações SQL simples |
+| `dotnet/efcore` | `v10.0.16` · `main@633708bd1578` (commit `2026-12-22`) | `MIT` | **REJEITAR** *(substituída pela `ADR-001`)* | Persistência usa `rusqlite` com migrações SQL simples |
 | `xunit/xunit` | `v3-4.0.4` · `main@66860da79f4c` | `NOASSERTION` | **REJEITAR** *(substituída pela `ADR-001`)* | Testes Rust usam `cargo test --workspace` |
 
 ---
@@ -133,5 +134,7 @@ Invoke-RestMethod -Uri 'https://api.github.com/repos/ActivityWatch/activitywatch
 Invoke-RestMethod -Uri 'https://api.github.com/repos/microsoft/PowerToys/releases/latest' -Headers $headers
 Invoke-RestMethod -Uri 'https://api.github.com/repos/microsoft/onnxruntime/releases/latest' -Headers $headers
 Invoke-RestMethod -Uri 'https://api.github.com/repos/ollama/ollama/releases/latest' -Headers $headers
+Invoke-RestMethod -Uri 'https://api.github.com/repos/microsoft/WindowsAppSDK-Samples/commits/main' -Headers $headers
+Invoke-RestMethod -Uri 'https://api.github.com/repos/dotnet/efcore/commits/main' -Headers $headers
 Invoke-RestMethod -Uri 'https://www.sqlite.org/releaselog/current.html'
 ```
