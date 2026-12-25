@@ -1,0 +1,11 @@
+[package]
+name = "second-sight-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Second Sight — núcleo de domínio (S01: esqueleto; ConsentManager/PolicyEngine em S02)"
+
+[dependencies]
+uuid.workspace = true

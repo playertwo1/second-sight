@@ -1,0 +1,28 @@
+[package]
+name = "second-sight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Second Sight — shell Tauri v2 (Windows 11 x64)"
+
+[lib]
+name = "second_sight_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "second-sight"
+path = "src/main.rs"
+
+[dependencies]
+tauri.workspace = true
+# Crate opcional: compilado somente com `--features visual_spike` (desligado por padrão, ADR-004).
+second-sight-visual-spike = { workspace = true, optional = true }
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[features]
+default = []
+visual_spike = ["dep:second-sight-visual-spike"]

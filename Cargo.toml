@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "src-tauri",
+    "src-tauri/crates/second-sight-core",
+    "src-tauri/crates/second-sight-platform",
+    "src-tauri/crates/second-sight-storage",
+    "src-tauri/crates/second-sight-analysis",
+    "src-tauri/crates/second-sight-export",
+    "src-tauri/crates/second-sight-visual-spike",
+    "tests/fixtures/synthetic-fixture",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+rust-version = "1.80"
+
+[workspace.dependencies]
+tauri = "2"
+tauri-build = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+windows = { version = "0.62", default-features = false }
+
+second-sight-core = { path = "src-tauri/crates/second-sight-core" }
+second-sight-visual-spike = { path = "src-tauri/crates/second-sight-visual-spike" }
+synthetic-fixture = { path = "tests/fixtures/synthetic-fixture" }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true

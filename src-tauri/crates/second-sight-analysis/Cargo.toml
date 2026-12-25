@@ -1,0 +1,10 @@
+[package]
+name = "second-sight-analysis"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Second Sight — análise determinística (esqueleto em S01; regras R01–R06 em S05/S06)"
+
+[dependencies]

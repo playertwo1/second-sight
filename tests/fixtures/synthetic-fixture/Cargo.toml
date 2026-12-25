@@ -1,0 +1,20 @@
+[package]
+name = "synthetic-fixture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Fixture sintética do Second Sight: apps simulados com strings-canário e gerador de dataset rotulado (dados públicos, sem dados pessoais)"
+
+[lib]
+name = "synthetic_fixture"
+path = "src/lib.rs"
+
+[[bin]]
+name = "synthetic-dataset"
+path = "src/bin/synthetic_dataset.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

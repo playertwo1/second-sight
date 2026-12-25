@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capacidades mínimas da janela principal: apenas o núcleo padrão do Tauri, sem plugins de shell, fs ou http.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
