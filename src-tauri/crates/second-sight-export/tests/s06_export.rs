@@ -6,8 +6,8 @@ use second_sight_core::{
     sha256_hex, ErrorCode, ExportFormat, ExportSelection, ExportService, FakeClock, OpaqueAppId,
 };
 use second_sight_export::{
-    ExportDataStore, ExportablePlan, ExportableSession, LocalExportService,
-    DEFAULT_EXPORT_PREVIEW_TTL_MS,
+    render_payload, validate_destination, ExportDataStore, ExportRecord, ExportablePlan,
+    ExportableSession, LocalExportService, DEFAULT_EXPORT_PREVIEW_TTL_MS,
 };
 use synthetic_fixture::apps::blocked_apps;
 use synthetic_fixture::canaries::{canaries_found_in, ALL_CANARIES};
@@ -94,6 +94,13 @@ fn ac16_export_preview_and_confirm_exact_sha256_for_md_json_and_csv() {
         let receipt = service.confirm(preview.preview_id, req_id).unwrap();
         assert_eq!(receipt.payload_hash_sha256, preview.payload_hash_sha256);
         assert_eq!(receipt.status, "exported");
+        assert_ne!(receipt.exported_at, "1970-01-01T00:00:00Z");
+        let year: u32 = receipt.exported_at[..4].parse().unwrap();
+        assert!(
+            year >= 2026,
+            "ano esperado >= 2026: {}",
+            receipt.exported_at
+        );
 
         let written = fs::read(&dest).unwrap();
         assert_eq!(written, preview.payload_minimal.as_bytes());
@@ -265,6 +272,123 @@ fn ac16_export_rejects_canaries_blocked_apps_and_visual_context() {
     assert_eq!(err.code, ErrorCode::DeniedScope);
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn blocker4_rejects_unc_device_and_ntfs_ads_paths_without_access() {
+    for bad in [
+        r"\\localhost\C$\Windows\report.md",
+        "//localhost/C$/Windows/report.md",
+        r"\\?\C:\temp\report.md",
+        r"\\.\pipe\report.md",
+        "host.txt:oculto.md",
+        r"C:\temp\host.txt:oculto.md",
+        r"C:\temp\..\escape.md",
+    ] {
+        let err = validate_destination(bad, ExportFormat::Markdown).unwrap_err();
+        assert_eq!(
+            err.code,
+            ErrorCode::InvalidInput,
+            "deveria rejeitar destino inválido: {bad}"
+        );
+    }
+}
+
+#[test]
+fn blocker5_rejects_short_aliases_diacritics_zero_width_and_urls_paths() {
+    let dir = temp_dir("cp6-bypass");
+
+    for note in [
+        "Itaú",
+        "Itau\u{0301}",
+        "usei cmd",
+        "abri o wt e o ssh",
+        "app bb e xp",
+        "chr\u{200B}ome",
+        "CANARY_\u{200B}SECRET",
+        "visite https://exemplo.invalid",
+        "http://exemplo.invalid/caminho",
+        r"arquivo em C:\Users\demo\segredo.txt",
+        r"compartilhamento \\servidor\pasta",
+    ] {
+        let mut store = ExportDataStore::new();
+        let session_id = Uuid::new_v4();
+        store.add_session(ExportableSession {
+            session_id,
+            started_at: "2026-12-25T08:00:00Z".to_owned(),
+            ended_at: "2026-12-25T08:15:00Z".to_owned(),
+            active_ms: 900_000,
+            idle_ms: 0,
+            unobserved_ms: 0,
+            transitions: 1,
+            app_ids: vec![],
+            optional_note: Some(note.to_owned()),
+        });
+        let service = LocalExportService::new(store);
+        let dest = dir.join("blocked-note.json");
+        let err = service
+            .preview(
+                ExportSelection::Sessions(vec![session_id]),
+                ExportFormat::Json,
+                dest.to_str().unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.code,
+            ErrorCode::DeniedScope,
+            "deveria rejeitar optional_note: {note:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn p2_csv_neutralizes_formula_injection() {
+    let records = vec![
+        ExportRecord::Session(ExportableSession {
+            session_id: Uuid::new_v4(),
+            started_at: "2026-12-25T08:00:00Z".to_owned(),
+            ended_at: "2026-12-25T08:10:00Z".to_owned(),
+            active_ms: 600_000,
+            idle_ms: 0,
+            unobserved_ms: 0,
+            transitions: 1,
+            app_ids: vec![],
+            optional_note: Some("=1+1".to_owned()),
+        }),
+        ExportRecord::Plan(ExportablePlan {
+            plan_id: Uuid::new_v4(),
+            task_id: Uuid::new_v4(),
+            title: "=HYPERLINK(\"https://exemplo.invalid\",\"click\")".to_owned(),
+            plan_markdown: "## Objetivo\nTeste.\n".to_owned(),
+            risk: "low".to_owned(),
+            status: "draft".to_owned(),
+            created_at: "2026-12-25T08:15:00Z".to_owned(),
+        }),
+        ExportRecord::Session(ExportableSession {
+            session_id: Uuid::new_v4(),
+            started_at: "2026-12-25T08:20:00Z".to_owned(),
+            ended_at: "2026-12-25T08:30:00Z".to_owned(),
+            active_ms: 600_000,
+            idle_ms: 0,
+            unobserved_ms: 0,
+            transitions: 1,
+            app_ids: vec![],
+            optional_note: Some("@SUM(A1:A2)".to_owned()),
+        }),
+    ];
+
+    let csv = render_payload(ExportFormat::Csv, &records).unwrap();
+    assert!(csv.contains(",'=1+1,"), "esperava '=1+1 em: {csv}");
+    assert!(
+        csv.contains("\"'=HYPERLINK("),
+        "esperava '=HYPERLINK neutralizado em: {csv}"
+    );
+    assert!(
+        csv.contains(",'@SUM(A1:A2),"),
+        "esperava '@SUM neutralizado em: {csv}"
+    );
 }
 
 #[test]

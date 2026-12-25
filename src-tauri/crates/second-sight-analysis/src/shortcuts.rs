@@ -195,6 +195,10 @@ pub fn seed_app_id(normalized_key: &str) -> OpaqueAppId {
 }
 
 /// Verifica se `app_version` satisfaz `range` (`"*"`, exato, `"24.x"`, ou `"min-max"`).
+///
+/// Suporta também versões Windows no formato `YYH1`/`YYH2` (ex.: `"22H2-25H2"`,
+/// case-insensitive) e faixas semver parciais onde o limite superior omite
+/// componentes (ex.: `"1.80-1.99"` aceita `"1.99.3"`).
 #[must_use]
 pub fn version_matches(range: &str, app_version: &str) -> bool {
     let range = range.trim();
@@ -213,9 +217,16 @@ pub fn version_matches(range: &str, app_version: &str) -> bool {
     }
     if let Some((min_s, max_s)) = range.split_once('-') {
         if let (Some(v), Some(min_v), Some(max_v)) = (
-            parse_version_tuple(version),
-            parse_version_tuple(min_s.trim()),
-            parse_version_tuple(max_s.trim()),
+            parse_win_feature_version(version),
+            parse_win_feature_version(min_s),
+            parse_win_feature_version(max_s),
+        ) {
+            return v >= min_v && v <= max_v;
+        }
+        if let (Some(v), Some(min_v), Some(max_v)) = (
+            parse_version_bound(version, 0),
+            parse_version_bound(min_s, 0),
+            parse_version_bound(max_s, u32::MAX),
         ) {
             return v >= min_v && v <= max_v;
         }
@@ -223,11 +234,35 @@ pub fn version_matches(range: &str, app_version: &str) -> bool {
     false
 }
 
-fn parse_version_tuple(raw: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = raw.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next().map_or(Some(0), |s| s.parse::<u64>().ok())?;
-    let patch = parts.next().map_or(Some(0), |s| s.parse::<u64>().ok())?;
+fn parse_win_feature_version(raw: &str) -> Option<(u32, u32)> {
+    let upper = raw.trim().to_ascii_uppercase();
+    let (year_s, half_s) = upper.split_once('H')?;
+    if year_s.len() != 2 || !year_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year = year_s.parse::<u32>().ok()?;
+    let half = half_s.parse::<u32>().ok()?;
+    if matches!(half, 1 | 2) {
+        Some((year, half))
+    } else {
+        None
+    }
+}
+
+fn parse_version_bound(raw: &str, fill_missing: u32) -> Option<(u32, u32, u32)> {
+    let parts: Vec<&str> = raw.trim().split('.').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let major = parts[0].parse::<u32>().ok()?;
+    let minor = match parts.get(1) {
+        Some(s) => s.parse::<u32>().ok()?,
+        None => fill_missing,
+    };
+    let patch = match parts.get(2) {
+        Some(s) => s.parse::<u32>().ok()?,
+        None => fill_missing,
+    };
     Some((major, minor, patch))
 }
 
