@@ -5,13 +5,14 @@
 //! de aplicativos bloqueados.
 
 use second_sight_core::{
-    AllowedDurationMinutes, ConsentMode, ConsentPreview, DomainError, SessionSnapshot, StopReason,
-    KNOWN_SAFE_APP_KEYS,
+    AllowedDurationMinutes, ConsentMode, ConsentPreview, DomainError, RetentionPolicy,
+    SessionSnapshot, StopReason, KNOWN_SAFE_APP_KEYS,
 };
 use tauri::{AppHandle, State};
 use uuid::Uuid;
 
 use crate::app_state::{AppState, TrayStatusDto};
+use crate::ipc::privacy_health::{parse_retention, SETTING_RETENTION};
 use crate::tray;
 
 fn parse_uuid(raw: &str, field: &str) -> Result<Uuid, DomainError> {
@@ -132,6 +133,11 @@ pub fn session_stop(
     let _ = state
         .consent
         .stop(req_id, sess_id, reason.unwrap_or(StopReason::UserStopped))?;
+    if let Ok(raw) = state.storage.get_setting(SETTING_RETENTION) {
+        if parse_retention(raw.as_deref()) == RetentionPolicy::EndOfSession {
+            let _ = state.apply_configured_retention(Some(sess_id));
+        }
+    }
     let _ = tray::refresh_tray(&app);
     Ok(state.consent.snapshot())
 }

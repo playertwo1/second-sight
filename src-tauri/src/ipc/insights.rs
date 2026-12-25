@@ -244,7 +244,14 @@ pub(crate) fn compute_opportunities_list(
     for (dedup_key, opp) in results {
         let existing = review_manager.get(opp.id)?;
         let final_opp = match existing {
-            Some(saved) => saved,
+            Some(saved) => {
+                review_manager.bind_dedup_key(opp.id, dedup_key)?;
+                if saved.status == OpportunityStatus::Dismissed {
+                    review_manager.apply_to_engine(pattern_engine)?;
+                    continue;
+                }
+                saved
+            }
             None => {
                 review_manager.register(dedup_key, opp.clone())?;
                 opp
@@ -336,7 +343,10 @@ pub(crate) fn compute_weekly_report_kpis(
         if session.id == fixture_uuid {
             has_fixture = true;
         }
-        let aggregates = storage.rebuild_session_aggregates(session.id)?;
+        let mut aggregates = storage.get_session_aggregates(session.id)?;
+        if aggregates.is_empty() && !storage.list_intervals(session.id)?.is_empty() {
+            aggregates = storage.rebuild_session_aggregates(session.id)?;
+        }
         let mut s_active = 0u64;
         let mut s_idle = 0u64;
         let mut s_unobs = 0u64;
@@ -429,7 +439,10 @@ fn build_export_store(
     let mut store = ExportDataStore::new();
     let sessions = storage.list_sessions()?;
     for session in sessions {
-        let aggregates = storage.rebuild_session_aggregates(session.id)?;
+        let mut aggregates = storage.get_session_aggregates(session.id)?;
+        if aggregates.is_empty() && !storage.list_intervals(session.id)?.is_empty() {
+            aggregates = storage.rebuild_session_aggregates(session.id)?;
+        }
         let mut active_ms = 0u64;
         let mut idle_ms = 0u64;
         let mut unobserved_ms = 0u64;
@@ -588,15 +601,13 @@ pub fn opportunities_list(
     Ok(dtos)
 }
 
-/// Aplica veredito humano sobre uma oportunidade preservando evidência imutável (`AC12`).
-#[tauri::command]
-pub fn opportunity_review(
-    state: State<'_, AppState>,
-    opportunity_id: String,
+pub(crate) fn apply_opportunity_review_on_state(
+    state: &AppState,
+    opportunity_id: &str,
     verdict: FeedbackVerdict,
     safe_note: Option<String>,
 ) -> Result<OpportunityDto, DomainError> {
-    let opp_id = parse_uuid(&opportunity_id, "opportunity_id")?;
+    let opp_id = parse_uuid(opportunity_id, "opportunity_id")?;
     let mut engine = state
         .pattern_engine
         .lock()
@@ -605,7 +616,26 @@ pub fn opportunity_review(
         .review_manager
         .lock()
         .map_err(|_| DomainError::policy_unavailable("gerenciador de revisão indisponível"))?;
-    apply_opportunity_review(&mut engine, &review, opp_id, verdict, safe_note)
+    let dto = apply_opportunity_review(&mut engine, &review, opp_id, verdict, safe_note)?;
+    if let Some(updated_opp) = review.get(opp_id)? {
+        state.storage.persist_opportunity_review(
+            &updated_opp,
+            verdict,
+            dto.review_note.as_deref(),
+        )?;
+    }
+    Ok(dto)
+}
+
+/// Aplica veredito humano sobre uma oportunidade preservando evidência imutável (`AC12`).
+#[tauri::command]
+pub fn opportunity_review(
+    state: State<'_, AppState>,
+    opportunity_id: String,
+    verdict: FeedbackVerdict,
+    safe_note: Option<String>,
+) -> Result<OpportunityDto, DomainError> {
+    apply_opportunity_review_on_state(&state, &opportunity_id, verdict, safe_note)
 }
 
 /// Registra um ensaio pareado antes/depois e devolve o resumo estatístico (`AC14`).

@@ -70,6 +70,82 @@ impl ReviewManager {
         Ok(())
     }
 
+    /// Reidrata uma oportunidade e seu feedback persistidos no SQLite (`AC12`).
+    ///
+    /// Se `dedup_key` for fornecido e o veredito/status indicar descarte,
+    /// restaura também a supressão na sessão e a penalidade de cooldown.
+    pub fn restore_entry(
+        &self,
+        dedup_key: Option<DeduplicationKey>,
+        opportunity: Opportunity,
+        feedback: FeedbackEntry,
+    ) -> Result<(), DomainError> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| DomainError::storage_full("mutex de revisão corrompido"))?;
+        let id = opportunity.id;
+        let session_id = opportunity.session_id;
+        let is_dismissed = matches!(
+            feedback.verdict,
+            FeedbackVerdict::Dismiss | FeedbackVerdict::NotApplicable
+        ) || opportunity.status == OpportunityStatus::Dismissed;
+
+        guard.opportunities.insert(id, opportunity);
+        guard.feedback.insert(id, feedback);
+
+        if let Some(key) = dedup_key {
+            let cooldown_key = key.cooldown_key();
+            guard.keys_by_id.insert(id, key);
+            if is_dismissed {
+                let newly_suppressed = guard
+                    .suppressed_in_session
+                    .insert((session_id, cooldown_key.clone()));
+                if newly_suppressed {
+                    let penalty = guard.cooldown_penalties.entry(cooldown_key).or_insert(0);
+                    *penalty = penalty.saturating_add(1);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Atualiza apenas a `DeduplicationKey` conhecida de uma oportunidade já registrada,
+    /// aplicando supressão caso o registro restaurado esteja descartado.
+    pub fn bind_dedup_key(
+        &self,
+        opportunity_id: Uuid,
+        dedup_key: DeduplicationKey,
+    ) -> Result<(), DomainError> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| DomainError::storage_full("mutex de revisão corrompido"))?;
+        let Some(opp) = guard.opportunities.get(&opportunity_id) else {
+            return Ok(());
+        };
+        let session_id = opp.session_id;
+        let is_dismissed = opp.status == OpportunityStatus::Dismissed
+            || guard.feedback.get(&opportunity_id).is_some_and(|f| {
+                matches!(
+                    f.verdict,
+                    FeedbackVerdict::Dismiss | FeedbackVerdict::NotApplicable
+                )
+            });
+        let cooldown_key = dedup_key.cooldown_key();
+        guard.keys_by_id.insert(opportunity_id, dedup_key);
+        if is_dismissed {
+            let newly_suppressed = guard
+                .suppressed_in_session
+                .insert((session_id, cooldown_key.clone()));
+            if newly_suppressed {
+                let penalty = guard.cooldown_penalties.entry(cooldown_key).or_insert(0);
+                *penalty = penalty.saturating_add(1);
+            }
+        }
+        Ok(())
+    }
+
     /// Retorna uma cópia da oportunidade registrada, se existir.
     pub fn get(&self, opportunity_id: Uuid) -> Result<Option<Opportunity>, DomainError> {
         let guard = self

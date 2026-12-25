@@ -20,7 +20,7 @@ pub mod retention;
 pub use acl::{apply_user_only_acl, default_data_dir, default_db_path};
 pub use db::{
     apply_and_verify_pragmas, current_utc_iso, epoch_secs_to_utc_iso, parse_utc_iso_to_epoch_secs,
-    PrivacyAuditEntry, Storage, StoredSession,
+    PersistedOpportunityReview, PrivacyAuditEntry, Storage, StoredSession,
 };
 pub use error::{map_io_err, map_sqlite_err};
 pub use intervalizer::SessionIntervalizer;

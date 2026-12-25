@@ -67,6 +67,16 @@ impl Storage {
                 .map_err(|e| map_sqlite_err(&e))?
         };
 
+        if intervals.is_empty() {
+            // Preserva agregados já persistidos quando os intervalos brutos foram
+            // removidos pela retenção de 7 dias (`ADR-002`, `AC18`).
+            let existing = query_session_aggregates_tx(&tx, session_id)?;
+            if !existing.is_empty() {
+                tx.commit().map_err(|e| map_sqlite_err(&e))?;
+                return Ok(existing);
+            }
+        }
+
         // Limpa agregados e pares anteriores desta sessão.
         tx.execute(
             "DELETE FROM session_aggregates WHERE session_id = ?1",
@@ -162,6 +172,16 @@ impl Storage {
         Ok(aggregates)
     }
 
+    /// Retorna os agregados já persistidos de uma sessão sem recomputar nem
+    /// apagar linhas quando `activity_intervals` expirou (`ADR-002`, `AC18`).
+    pub fn get_session_aggregates(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Vec<SessionAggregate>, DomainError> {
+        let conn = self.lock_conn()?;
+        query_session_aggregates_conn(&conn, session_id)
+    }
+
     /// Lista os pares de transição agregados de uma sessão.
     pub fn list_transition_pairs(
         &self,
@@ -201,6 +221,65 @@ impl Storage {
     }
 }
 
+fn map_session_aggregate_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionAggregate> {
+    let s_str: String = row.get(0)?;
+    let a_str: Option<String> = row.get(1)?;
+    let active_ms: i64 = row.get(2)?;
+    let idle_ms: i64 = row.get(3)?;
+    let unobserved_ms: i64 = row.get(4)?;
+    let transitions: i64 = row.get(5)?;
+    Ok(SessionAggregate {
+        session_id: Uuid::parse_str(&s_str).unwrap_or_else(|_| Uuid::nil()),
+        app_id: a_str.and_then(|s| Uuid::parse_str(&s).ok().map(OpaqueAppId::from_uuid)),
+        active_ms: active_ms.max(0) as u64,
+        idle_ms: idle_ms.max(0) as u64,
+        unobserved_ms: unobserved_ms.max(0) as u64,
+        transitions: transitions.max(0) as u64,
+    })
+}
+
+fn query_session_aggregates_conn(
+    conn: &rusqlite::Connection,
+    session_id: Uuid,
+) -> Result<Vec<SessionAggregate>, DomainError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT session_id, app_id, active_ms, idle_ms, unobserved_ms, transitions
+             FROM session_aggregates
+             WHERE session_id = ?1",
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+    let rows = stmt
+        .query_map(
+            [session_id.as_hyphenated().to_string()],
+            map_session_aggregate_row,
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_sqlite_err(&e))
+}
+
+fn query_session_aggregates_tx(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: Uuid,
+) -> Result<Vec<SessionAggregate>, DomainError> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT session_id, app_id, active_ms, idle_ms, unobserved_ms, transitions
+             FROM session_aggregates
+             WHERE session_id = ?1",
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+    let rows = stmt
+        .query_map(
+            [session_id.as_hyphenated().to_string()],
+            map_session_aggregate_row,
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_sqlite_err(&e))
+}
+
 impl ReportService for Storage {
     fn get_aggregates(
         &self,
@@ -224,23 +303,10 @@ impl ReportService for Storage {
             .map_err(|e| map_sqlite_err(&e))?;
 
         let rows = stmt
-            .query_map(params![from_utc, to_utc, app_str], |row| {
-                let s_str: String = row.get(0)?;
-                let a_str: Option<String> = row.get(1)?;
-                let active_ms: i64 = row.get(2)?;
-                let idle_ms: i64 = row.get(3)?;
-                let unobserved_ms: i64 = row.get(4)?;
-                let transitions: i64 = row.get(5)?;
-                Ok(SessionAggregate {
-                    session_id: Uuid::parse_str(&s_str).unwrap_or_else(|_| Uuid::nil()),
-                    app_id: a_str
-                        .and_then(|s| Uuid::parse_str(&s).ok().map(OpaqueAppId::from_uuid)),
-                    active_ms: active_ms.max(0) as u64,
-                    idle_ms: idle_ms.max(0) as u64,
-                    unobserved_ms: unobserved_ms.max(0) as u64,
-                    transitions: transitions.max(0) as u64,
-                })
-            })
+            .query_map(
+                params![from_utc, to_utc, app_str],
+                map_session_aggregate_row,
+            )
             .map_err(|e| map_sqlite_err(&e))?;
 
         rows.collect::<Result<Vec<_>, _>>()
