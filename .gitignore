@@ -1,0 +1,27 @@
+# Build & dependencies (futuro Tauri v2 + Rust + React/Vite)
+node_modules/
+dist/
+build/
+.vite/
+target/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Local databases, logs and private pilot data (NUNCA versionar)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+.env
+.env.*
+pilot-data/
+private/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
