@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { parseIpcError } from "../components/format";
 import { healthDoctor, settingsGet, settingsUpdate } from "../ipc/client";
 import type { DoctorReport, SettingsDto } from "../ipc/types";
+
+const CPU_SLIDER_DEBOUNCE_MS = 300;
 
 const LOCKED_INTEGRATIONS = [
   {
@@ -33,8 +35,17 @@ export function SettingsPage({
   const [settings, setSettings] = useState<SettingsDto | null>(initialSettings);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sliderSaving, setSliderSaving] = useState(false);
   const [doctorBusy, setDoctorBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [draftCpuLimit, setDraftCpuLimit] = useState<number>(initialSettings?.cpu_limit_pct ?? 5);
+
+  const draftCpuLimitRef = useRef<number>(draftCpuLimit);
+  const lastCommittedCpuRef = useRef<number>(initialSettings?.cpu_limit_pct ?? 5);
+  const isPointerDraggingRef = useRef(false);
+  const userEditedCpuRef = useRef(false);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sliderSaveSeqRef = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -43,6 +54,11 @@ export function SettingsPage({
         if (!active) return;
         setSettings(next);
         onSettingsChanged?.(next);
+        if (!userEditedCpuRef.current) {
+          setDraftCpuLimit(next.cpu_limit_pct);
+          draftCpuLimitRef.current = next.cpu_limit_pct;
+          lastCommittedCpuRef.current = next.cpu_limit_pct;
+        }
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -53,21 +69,94 @@ export function SettingsPage({
     };
   }, [onSettingsChanged]);
 
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
+
   const currentSettings = settings ?? initialSettings;
 
-  const handleSavePatch = async (patch: Parameters<typeof settingsUpdate>[0]) => {
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const updated = await settingsUpdate(patch);
-      setSettings(updated);
-      onSettingsChanged?.(updated);
-      setFeedback({ kind: "ok", text: "Ajustes locais salvos com segurança." });
-    } catch (err) {
-      setFeedback({ kind: "error", text: parseIpcError(err) });
-    } finally {
-      setBusy(false);
+  const handleSavePatch = useCallback(
+    async (
+      patch: Parameters<typeof settingsUpdate>[0],
+      options?: { isSlider?: boolean },
+    ) => {
+      const isSlider = options?.isSlider ?? false;
+      const seq = isSlider ? ++sliderSaveSeqRef.current : 0;
+      if (isSlider) {
+        setSliderSaving(true);
+      } else {
+        setBusy(true);
+      }
+      setFeedback(null);
+      try {
+        const updated = await settingsUpdate(patch);
+        if (!isSlider || seq === sliderSaveSeqRef.current) {
+          setSettings(updated);
+          onSettingsChanged?.(updated);
+          lastCommittedCpuRef.current = updated.cpu_limit_pct;
+          setFeedback({ kind: "ok", text: "Ajustes locais salvos com segurança." });
+        }
+      } catch (err) {
+        if (isSlider && seq === sliderSaveSeqRef.current) {
+          lastCommittedCpuRef.current = currentSettings?.cpu_limit_pct ?? 5;
+        }
+        setFeedback({ kind: "error", text: parseIpcError(err) });
+      } finally {
+        if (isSlider) {
+          if (seq === sliderSaveSeqRef.current) {
+            setSliderSaving(false);
+          }
+        } else {
+          setBusy(false);
+        }
+      }
+    },
+    [currentSettings?.cpu_limit_pct, onSettingsChanged],
+  );
+
+  const clearCpuDebounce = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
     }
+  }, []);
+
+  const commitCpuLimit = useCallback(
+    (targetValue: number) => {
+      clearCpuDebounce();
+      if (!currentSettings) return;
+      if (targetValue === lastCommittedCpuRef.current) return;
+      lastCommittedCpuRef.current = targetValue;
+      void handleSavePatch({ cpu_limit_pct: targetValue }, { isSlider: true });
+    },
+    [clearCpuDebounce, currentSettings, handleSavePatch],
+  );
+
+  const handleCpuSliderChange = (nextValue: number) => {
+    userEditedCpuRef.current = true;
+    draftCpuLimitRef.current = nextValue;
+    setDraftCpuLimit(nextValue);
+    clearCpuDebounce();
+    if (!isPointerDraggingRef.current) {
+      debounceTimerRef.current = setTimeout(() => {
+        debounceTimerRef.current = null;
+        commitCpuLimit(draftCpuLimitRef.current);
+      }, CPU_SLIDER_DEBOUNCE_MS);
+    }
+  };
+
+  const handleCpuSliderPointerDown = () => {
+    isPointerDraggingRef.current = true;
+    clearCpuDebounce();
+  };
+
+  const handleCpuSliderCommitInteraction = () => {
+    isPointerDraggingRef.current = false;
+    commitCpuLimit(draftCpuLimitRef.current);
   };
 
   const handleRunDoctor = async () => {
@@ -125,25 +214,43 @@ export function SettingsPage({
               Limites de desempenho e bateria
             </h2>
             <p className="mt-0.5 text-xs" style={{ color: "var(--text-2)" }}>
-              Operação em CPU sem GPU dedicada (`ADR-001`).
+              Operação leve em CPU, sem necessidade de GPU dedicada.
             </p>
           </div>
 
           <div className="space-y-4">
             <label className="block text-xs" style={{ color: "var(--text-2)" }}>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span>Limite máximo de CPU em sessão ativa</span>
-                <span className="font-mono-tabular font-semibold" style={{ color: "var(--text-1)" }}>
-                  {currentSettings?.cpu_limit_pct ?? 5}%
+                <span className="inline-flex items-center gap-2">
+                  {sliderSaving && (
+                    <span
+                      data-testid="cpu-slider-saving"
+                      className="text-[11px] font-normal"
+                      style={{ color: "var(--text-3)" }}
+                    >
+                      Salvando…
+                    </span>
+                  )}
+                  <span
+                    data-testid="cpu-slider-value"
+                    className="font-mono-tabular font-semibold"
+                    style={{ color: "var(--text-1)" }}
+                  >
+                    {draftCpuLimit}%
+                  </span>
                 </span>
               </div>
               <input
                 type="range"
                 min={1}
                 max={20}
-                value={currentSettings?.cpu_limit_pct ?? 5}
-                disabled={busy || !currentSettings}
-                onChange={(e) => void handleSavePatch({ cpu_limit_pct: Number(e.target.value) })}
+                value={draftCpuLimit}
+                disabled={!currentSettings}
+                onPointerDown={handleCpuSliderPointerDown}
+                onChange={(e) => handleCpuSliderChange(Number(e.target.value))}
+                onPointerUp={handleCpuSliderCommitInteraction}
+                onBlur={handleCpuSliderCommitInteraction}
                 className="mt-2 w-full accent-[#6C8CFF]"
               />
             </label>
@@ -210,7 +317,7 @@ export function SettingsPage({
               color: "var(--text-2)",
             }}
           >
-            Limites persistidos em <code className="font-mono-tabular">settings</code> e ativos para
+            Limites salvos localmente e ativos para
             futuras sessões de coleta local:{" "}
             <span className="font-mono-tabular" style={{ color: "var(--text-1)" }}>
               CPU ≤ {currentSettings?.cpu_limit_pct ?? 5}% · economia de bateria:{" "}

@@ -1,17 +1,22 @@
-import { useState } from "react";
-import type { AutomationPlanDto } from "../ipc/types";
+import { useEffect, useState } from "react";
+import type { AutomationPlanDto, OpportunityDto } from "../ipc/types";
 
 interface AutomationsPageProps {
   plans: AutomationPlanDto[];
+  opportunities?: OpportunityDto[];
+  selectedOpportunityId?: string | null;
   busyAction: boolean;
   onDraftPlan: (args: {
     taskId: string;
     voluntaryDescription: string;
     safeTemplateId: string;
-  }) => Promise<void>;
-  onDiscardPlan: (planId: string) => Promise<void>;
+  }) => Promise<boolean>;
+  onDiscardPlan: (planId: string) => Promise<boolean>;
   onExportPlans: () => void;
 }
+
+const CHECKLIST_STORAGE_KEY = "second-sight:plan-checklist:v1";
+const FALLBACK_MANUAL_TASK_ID = "00000000-0000-4000-8000-0000000000e1";
 
 const TEMPLATE_OPTIONS = [
   { id: "manual_checklist", label: "Checklist manual" },
@@ -20,8 +25,44 @@ const TEMPLATE_OPTIONS = [
   { id: "diagnostic_review", label: "Revisão diagnóstica" },
 ];
 
+function loadCheckedSteps(): Record<string, boolean> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(CHECKLIST_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const sanitized: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "boolean") {
+        sanitized[key] = value;
+      }
+    }
+    return sanitized;
+  } catch {
+    return {};
+  }
+}
+
+function saveCheckedSteps(steps: Record<string, boolean>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(CHECKLIST_STORAGE_KEY, JSON.stringify(steps));
+  } catch {
+    // Ignora falhas de armazenamento local (ex.: quota ou modo restrito).
+  }
+}
+
+function formatOpportunityOption(opp: OpportunityDto): string {
+  return `${opp.rule_key}@${opp.rule_version} — ${opp.hypothesis}`;
+}
+
 export function AutomationsPage({
   plans,
+  opportunities = [],
+  selectedOpportunityId = null,
   busyAction,
   onDraftPlan,
   onDiscardPlan,
@@ -29,15 +70,47 @@ export function AutomationsPage({
 }: AutomationsPageProps) {
   const [description, setDescription] = useState("");
   const [templateId, setTemplateId] = useState("manual_checklist");
+  const [linkedOpportunityId, setLinkedOpportunityId] = useState<string>(() =>
+    selectedOpportunityId && opportunities.some((opp) => opp.id === selectedOpportunityId)
+      ? selectedOpportunityId
+      : "",
+  );
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(true);
-  const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>({});
+  const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>(() =>
+    loadCheckedSteps(),
+  );
+  const [pendingDiscardPlan, setPendingDiscardPlan] = useState<AutomationPlanDto | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    saveCheckedSteps(checkedSteps);
+  }, [checkedSteps]);
+
+  useEffect(() => {
+    if (!pendingDiscardPlan) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busyAction) {
+        event.preventDefault();
+        setPendingDiscardPlan(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingDiscardPlan, busyAction]);
+
+  const effectiveOpportunityId = opportunities.some((opp) => opp.id === linkedOpportunityId)
+    ? linkedOpportunityId
+    : "";
 
   const selectedPlan =
     plans.find((p) => p.id === selectedPlanId) ??
     plans[0] ??
     null;
+
+  const selectedPlanOpportunity = selectedPlan
+    ? opportunities.find((opp) => opp.id === selectedPlan.task_id) ?? null
+    : null;
 
   const handleDraft = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -46,13 +119,41 @@ export function AutomationsPage({
       return;
     }
     setLocalError(null);
-    await onDraftPlan({
-      taskId: "00000000-0000-4000-8000-0000000000e1",
+    const ok = await onDraftPlan({
+      taskId: effectiveOpportunityId || FALLBACK_MANUAL_TASK_ID,
       voluntaryDescription: description.trim(),
       safeTemplateId: templateId,
     });
-    setDescription("");
-    setPreviewOpen(true);
+    if (ok) {
+      setDescription("");
+      setSelectedPlanId(null);
+      setPreviewOpen(true);
+    } else {
+      setLocalError(
+        "Não foi possível gerar o rascunho. Seu texto foi preservado — revise a descrição e tente novamente.",
+      );
+    }
+  };
+
+  const handleConfirmDiscard = async () => {
+    const planToDiscard = pendingDiscardPlan;
+    if (!planToDiscard) return;
+    const ok = await onDiscardPlan(planToDiscard.id);
+    setPendingDiscardPlan(null);
+    if (!ok) return;
+    setCheckedSteps((prev) => {
+      const prefix = `${planToDiscard.id}-`;
+      const next: Record<string, boolean> = {};
+      for (const [key, value] of Object.entries(prev)) {
+        if (!key.startsWith(prefix)) {
+          next[key] = value;
+        }
+      }
+      return next;
+    });
+    if (selectedPlanId === planToDiscard.id) {
+      setSelectedPlanId(null);
+    }
   };
 
   const manualSteps = selectedPlan
@@ -67,7 +168,7 @@ export function AutomationsPage({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="font-mono-tabular text-[11px] uppercase tracking-wider" style={{ color: "var(--text-3)" }}>
-            Tela 08 · AC15
+            Planos revisáveis
           </p>
           <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
             Automações (Rascunhos MD)
@@ -82,13 +183,16 @@ export function AutomationsPage({
       {/* Gerador de rascunhos */}
       <form onSubmit={(e) => void handleDraft(e)} className="mica-panel rounded-xl p-5">
         <div className="grid gap-3 md:grid-cols-12">
-          <div className="md:col-span-6">
+          <div className="md:col-span-8">
             <label className="block text-xs" style={{ color: "var(--text-2)" }}>
               <span>Descrição voluntária da tarefa</span>
               <input
                 type="text"
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => {
+                  setDescription(e.target.value);
+                  if (localError) setLocalError(null);
+                }}
                 placeholder="Ex.: Organizar cópias sintéticas do projeto"
                 aria-label="Descrição voluntária da tarefa"
                 className="mt-1 w-full rounded-lg px-3 py-2 text-xs outline-none"
@@ -100,7 +204,7 @@ export function AutomationsPage({
               />
             </label>
           </div>
-          <div className="md:col-span-3">
+          <div className="md:col-span-4">
             <label className="block text-xs" style={{ color: "var(--text-2)" }}>
               <span>Template seguro</span>
               <select
@@ -122,6 +226,29 @@ export function AutomationsPage({
               </select>
             </label>
           </div>
+          <div className="md:col-span-9">
+            <label className="block text-xs" style={{ color: "var(--text-2)" }}>
+              <span>Oportunidade vinculada (opcional)</span>
+              <select
+                value={effectiveOpportunityId}
+                onChange={(e) => setLinkedOpportunityId(e.target.value)}
+                aria-label="Oportunidade vinculada (opcional)"
+                className="mt-1 w-full rounded-lg px-3 py-2 text-xs outline-none"
+                style={{
+                  backgroundColor: "var(--bg-root)",
+                  border: "1px solid var(--border-strong)",
+                  color: "var(--text-1)",
+                }}
+              >
+                <option value="">Tarefa manual avulsa (sem vínculo)</option>
+                {opportunities.map((opp) => (
+                  <option key={opp.id} value={opp.id}>
+                    {formatOpportunityOption(opp)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           <div className="flex items-end md:col-span-3">
             <button
               type="submit"
@@ -133,7 +260,7 @@ export function AutomationsPage({
           </div>
         </div>
         {localError && (
-          <p className="mt-2 text-xs" style={{ color: "var(--danger)" }}>
+          <p role="alert" className="mt-2 text-xs" style={{ color: "var(--danger)" }}>
             {localError}
           </p>
         )}
@@ -186,6 +313,16 @@ export function AutomationsPage({
                   <p className="text-[11px]" style={{ color: "var(--warn)" }}>
                     Nenhum script foi executado — apenas revisão manual.
                   </p>
+                  {selectedPlanOpportunity && (
+                    <p
+                      data-testid="plan-linked-opportunity"
+                      className="font-mono-tabular mt-0.5 text-[11px]"
+                      style={{ color: "var(--text-3)" }}
+                    >
+                      Oportunidade vinculada: {selectedPlanOpportunity.rule_key}@
+                      {selectedPlanOpportunity.rule_version}
+                    </p>
+                  )}
                 </div>
 
                 {/* Estritamente: Pré-visualizar .md, Exportar, Descartar (SEM botão Executar!) */}
@@ -207,7 +344,7 @@ export function AutomationsPage({
                   <button
                     type="button"
                     disabled={busyAction}
-                    onClick={() => void onDiscardPlan(selectedPlan.id)}
+                    onClick={() => setPendingDiscardPlan(selectedPlan)}
                     className="btn-danger-outline rounded-lg px-3 py-1.5 text-xs"
                   >
                     Descartar
@@ -252,6 +389,63 @@ export function AutomationsPage({
               )}
             </section>
           )}
+        </div>
+      )}
+
+      {/* Modal de confirmação antes de descartar rascunho salvo */}
+      {pendingDiscardPlan && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="discard-plan-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !busyAction) {
+              setPendingDiscardPlan(null);
+            }
+          }}
+        >
+          <div className="mica-elevated w-full max-w-lg rounded-2xl p-6">
+            <h3
+              id="discard-plan-dialog-title"
+              className="font-display text-lg font-semibold"
+              style={{ color: "var(--text-1)" }}
+            >
+              Confirmar descarte do rascunho
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--text-2)" }}>
+              Esta ação remove permanentemente o plano Markdown abaixo e limpa o progresso salvo do
+              seu checklist manual:
+            </p>
+            <p
+              className="mt-2 rounded-lg px-3 py-2 text-xs font-medium"
+              style={{
+                backgroundColor: "var(--bg-root)",
+                border: "1px solid var(--border-strong)",
+                color: "var(--text-1)",
+              }}
+            >
+              {pendingDiscardPlan.title}
+            </p>
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => setPendingDiscardPlan(null)}
+                className="btn-secondary rounded-lg px-4 py-2 text-xs"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleConfirmDiscard()}
+                className="btn-danger-outline rounded-lg px-4 py-2 text-xs font-semibold"
+              >
+                Confirmar descarte
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

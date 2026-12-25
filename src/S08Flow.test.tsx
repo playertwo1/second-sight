@@ -6,11 +6,13 @@ import { createMockIpcTransport } from "./ipc/mockRuntime";
 
 describe("Second Sight S08 — Telas 05-09 e Fluxo Sintético Fim-a-Fim", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     setIpcTransport(createMockIpcTransport());
   });
 
   afterEach(() => {
     cleanup();
+    window.localStorage.clear();
     setIpcTransport(null);
   });
 
@@ -169,5 +171,123 @@ describe("Second Sight S08 — Telas 05-09 e Fluxo Sintético Fim-a-Fim", () => 
     expect(dest.value).toMatch(/\.json$/);
     fireEvent.click(screen.getByRole("button", { name: ".csv" }));
     expect(dest.value).toMatch(/\.csv$/);
+  });
+
+  it("Tela 08: preserva texto digitado quando plans_draft falha e exibe orientação inline para tentar novamente", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /08\s*Automações/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Automações (Rascunhos MD)")).toBeTruthy();
+    });
+
+    const input = screen.getByLabelText("Descrição voluntária da tarefa") as HTMLInputElement;
+    // Padrão recusado por DENIED_SCOPE no mockRuntime
+    fireEvent.change(input, { target: { value: "Executar rm -rf na pasta temporária" } });
+    fireEvent.click(screen.getByRole("button", { name: "Gerar rascunho .md" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Seu texto foi preservado — revise a descrição e tente novamente/i),
+      ).toBeTruthy();
+    });
+    expect(input.value).toBe("Executar rm -rf na pasta temporária");
+    expect(screen.getByText("Nenhum rascunho gerado")).toBeTruthy();
+  });
+
+  it("Tela 08: exige confirmação acessível ao descartar, suporta Escape, persiste checklist no localStorage e vincula oportunidade real", async () => {
+    const mock = createMockIpcTransport({ preloadFixture: true });
+    const draftCalls: Array<Record<string, unknown>> = [];
+    setIpcTransport({
+      invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+        if (command === "plans_draft" && args) {
+          draftCalls.push(args);
+        }
+        return mock.invoke<T>(command, args);
+      },
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /08\s*Automações/i })).toBeTruthy();
+    });
+
+    // Abre Tela 05 para garantir que oportunidades da fixture foram carregadas
+    fireEvent.click(screen.getByRole("button", { name: /05\s*Oportunidades/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Regra R01@1/i)).toBeTruthy();
+    });
+
+    // Navega para Tela 08 — oportunidade selecionada deve estar vinculada automaticamente
+    fireEvent.click(screen.getByRole("button", { name: /08\s*Automações/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Oportunidade vinculada (opcional)")).toBeTruthy();
+    });
+
+    const oppSelect = screen.getByLabelText("Oportunidade vinculada (opcional)") as HTMLSelectElement;
+    expect(oppSelect.value).not.toBe("");
+    const linkedOppId = oppSelect.value;
+
+    const descInput = screen.getByLabelText("Descrição voluntária da tarefa") as HTMLInputElement;
+    fireEvent.change(descInput, { target: { value: "Revisar alternância de janelas no projeto" } });
+    fireEvent.click(screen.getByRole("button", { name: "Gerar rascunho .md" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("plan-linked-opportunity").textContent).toContain("R01@1");
+    });
+    expect(descInput.value).toBe("");
+    expect(draftCalls).toHaveLength(1);
+    expect(draftCalls[0].taskId).toBe(linkedOppId);
+    expect(draftCalls[0].taskId).not.toBe("00000000-0000-4000-8000-0000000000e1");
+
+    // Marca um passo do checklist manual e verifica persistência ao trocar de aba
+    const checkboxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+    expect(checkboxes.length).toBeGreaterThan(0);
+    fireEvent.click(checkboxes[0]);
+    expect(checkboxes[0].checked).toBe(true);
+
+    const savedBeforeSwitch = JSON.parse(
+      window.localStorage.getItem("second-sight:plan-checklist:v1") ?? "{}",
+    ) as Record<string, boolean>;
+    expect(Object.values(savedBeforeSwitch)).toContain(true);
+
+    // Troca para Tela 07 e volta para Tela 08
+    fireEvent.click(screen.getByRole("button", { name: /07\s*Atalhos/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Buscar atalhos")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /08\s*Automações/i }));
+    await waitFor(() => {
+      const reloadedCheckboxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+      expect(reloadedCheckboxes[0].checked).toBe(true);
+    });
+
+    // Clicar em Descartar abre modal sem excluir imediatamente
+    fireEvent.click(screen.getByRole("button", { name: "Descartar" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(screen.getByText("Confirmar descarte do rascunho")).toBeTruthy();
+
+    // Pressionar Escape cancela e preserva o plano
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(screen.queryByText("Nenhum rascunho gerado")).toBeNull();
+
+    // Reabre modal e confirma o descarte
+    fireEvent.click(screen.getByRole("button", { name: "Descartar" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar descarte" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByText("Nenhum rascunho gerado")).toBeTruthy();
+    });
+
+    // Entradas do checklist do plano descartado foram removidas do localStorage
+    const savedAfterDiscard = JSON.parse(
+      window.localStorage.getItem("second-sight:plan-checklist:v1") ?? "{}",
+    ) as Record<string, boolean>;
+    expect(Object.keys(savedAfterDiscard)).toHaveLength(0);
   });
 });
