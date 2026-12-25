@@ -1,0 +1,98 @@
+//! Migrações SQL versionadas e transacionais (`ADR-002`, `SPEC.md` §9).
+
+use rusqlite::Connection;
+use second_sight_core::DomainError;
+
+use crate::error::map_sqlite_err;
+
+/// SQL da migração inicial (versão 1 — 18 tabelas normativas).
+pub const INITIAL_SCHEMA_SQL: &str = include_str!("../migrations/0001_initial_schema.sql");
+
+/// Lista canônica das 18 tabelas normativas de domínio (`SPEC.md` §9).
+pub const DOMAIN_TABLES: [&str; 18] = [
+    "app_profiles",
+    "consent_records",
+    "consent_apps",
+    "sessions",
+    "activity_intervals",
+    "session_aggregates",
+    "transition_pairs",
+    "rule_versions",
+    "opportunities",
+    "opportunity_evidence",
+    "shortcuts",
+    "user_tasks",
+    "feedback",
+    "trials",
+    "plans",
+    "exports",
+    "settings",
+    "privacy_audit",
+];
+
+struct Migration {
+    version: i64,
+    sql: &'static str,
+}
+
+const MIGRATIONS: [Migration; 1] = [Migration {
+    version: 1,
+    sql: INITIAL_SCHEMA_SQL,
+}];
+
+/// Aplica todas as migrações pendentes de forma idempotente e transacional.
+pub fn run_migrations(conn: &mut Connection) -> Result<(), DomainError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+             version    INTEGER PRIMARY KEY,
+             applied_at TEXT NOT NULL
+         );",
+    )
+    .map_err(|e| map_sqlite_err(&e))?;
+
+    for migration in MIGRATIONS {
+        let already_applied: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+                [migration.version],
+                |row| row.get(0),
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+
+        if already_applied {
+            continue;
+        }
+
+        let tx = conn.transaction().map_err(|e| map_sqlite_err(&e))?;
+        tx.execute_batch(migration.sql)
+            .map_err(|e| map_sqlite_err(&e))?;
+        let applied_at = crate::db::current_utc_iso();
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![migration.version, applied_at],
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+        tx.commit().map_err(|e| map_sqlite_err(&e))?;
+    }
+
+    Ok(())
+}
+
+/// Verifica se todas as 18 tabelas de domínio existem na conexão.
+pub fn verify_domain_tables(conn: &Connection) -> Result<(), DomainError> {
+    for table in DOMAIN_TABLES {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |row| row.get(0),
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+        if !exists {
+            return Err(DomainError::policy_unavailable(
+                "schema local incompleto ou corrompido",
+            ));
+        }
+    }
+    Ok(())
+}
