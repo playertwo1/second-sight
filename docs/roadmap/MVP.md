@@ -1,6 +1,6 @@
 # Etapa: MVP 1.0 + Spike Visual (Second Sight)
 
-**Estado:** Não iniciada (próxima fatia: `S00` + `S01` em paralelo). Atualizado em 24/12/2026.
+**Estado:** Em andamento (`CP0` concluído; `S01` em execução). Atualizado em 25/12/2026.
 
 **Objetivo:** Entregar o consultor individual local para Windows 11 (`Tauri v2 + Rust + React/TS`) validado com piloto de 7 dias e zero vazamento de privacidade. **Critério de abandono/redução:** se no `CP10` a coleta de metadados não agregar valor real (`< 70%` hipóteses úteis ou `< 2` melhorias confirmadas), remover a coleta em vez de ampliar intrusão.
 
@@ -10,8 +10,8 @@ Este arquivo é só um índice. Para trabalhar numa fatia, leia apenas o documen
 
 | Fatia | PR | Resultado | Checkpoint | Estado | Documento |
 |---|---|---|---|---|---|
-| **S00** | `PR-01a` | Referências §14 e crates Tauri/Rust auditados; licença e ADRs 002–004 fechadas | **CP0** | Não iniciada | [S00 — Pesquisa, Licenças e ADRs](mvp/S00-PESQUISA-LICENCAS-ADRS.md) |
-| **S01** | `PR-01b` | Workspace Tauri/Rust/React, app fixture sintético e baseline CPU/RAM/lock medidos | **CP1** | Não iniciada | [S01 — Workspace, Fixture e Baseline](mvp/S01-WORKSPACE-FIXTURE-BASELINE.md) |
+| **S00** | `PR-01a` | Referências §14 e crates Tauri/Rust auditados; licença e ADRs 002–004 fechadas | **CP0** | **Concluída (`PASS`)** | [S00 — Pesquisa, Licenças e ADRs](mvp/S00-PESQUISA-LICENCAS-ADRS.md) |
+| **S01** | `PR-01b` | Workspace Tauri/Rust/React, app fixture sintético e baseline CPU/RAM/lock medidos | **CP1** | Em andamento | [S01 — Workspace, Fixture e Baseline](mvp/S01-WORKSPACE-FIXTURE-BASELINE.md) |
 | **S02** | `PR-02a` | `ConsentManager`, `PolicyEngine` fail-closed e blocklist rígida (`AC28`) provados | **CP2** | Não iniciada | [S02 — Core: Consentimento e PolicyEngine](mvp/S02-CORE-CONSENTIMENTO-POLICY.md) |
 | **S03** | `PR-02b` | Sensor Windows (`GetLastInputInfo`/app permitido), corte lock/sleep e System Tray real | **CP3** | Não iniciada | [S03 — Platform Windows e System Tray](mvp/S03-PLATFORM-WINDOWS-TRAY.md) |
 | **S04** | `PR-03` | 18 tabelas SQLite WAL/FK, `Intervalizer`, retenção, exclusão em cascata e backup | **CP4** | Não iniciada | [S04 — Storage SQLite WAL e Intervalizer](mvp/S04-STORAGE-SQLITE-INTERVALIZER.md) |

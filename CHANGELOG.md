@@ -5,6 +5,7 @@ Todas as mudanças relevantes deste projeto serão documentadas neste arquivo. O
 ## [Unreleased]
 
 ### Adicionado
+- **CP0 (`S00` / `PR-01a`):** inventário real do ambiente Windows 11 (`docs/research/ambiente.md`), auditoria completa das referências da §14 (`docs/research/referencias-spec.md`) e da stack `ADR-001` (`docs/research/stack-tauri-rust.md`), licença MIT (`LICENSE`) e aprovação formal de `ADR-002`, `ADR-003` e `ADR-004` (`visual_spike = OFF`).
 - Especificação técnica integral preservada em [`docs/SPEC.md`](docs/SPEC.md) (SHA-256 verificado) e 12 mockups originais preservados em [`docs/referencias/`](docs/referencias/).
 - Decisão arquitetural [`ADR-001`](docs/adr/ADR-001-stack-tauri-rust-react.md) aprovando a stack desktop híbrida **Tauri v2 + Rust + React/TypeScript/Tailwind CSS** em substituição à proposta inicial de WinUI 3 / C# (.NET).
 - ADRs iniciais propostas ([`ADR-002`](docs/adr/ADR-002-sqlite-wal-retencao.md), [`ADR-003`](docs/adr/ADR-003-consentimento-fail-closed.md), [`ADR-004`](docs/adr/ADR-004-spike-visual-isolado.md)).
