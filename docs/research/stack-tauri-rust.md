@@ -1,0 +1,92 @@
+# Auditoria da Stack Adotada — `ADR-001` (`S00.3`)
+
+- **Data da verificação:** 2026-12-25 (UTC)
+- **Fonte dos metadados:** API pública do `crates.io` (`crates.io/api/v1/crates/*`) e `npm view` no registro oficial npm em `2026-12-25`.
+- **Licença do projeto:** **MIT** ([`LICENSE`](../../LICENSE)) — compatível com todas as dependências abaixo (`MIT`, `Apache-2.0` e `Apache-2.0 OR MIT`).
+
+> **Nota sobre benchmarks de runtime:** consumo de CPU/RAM combinado (processo Rust + WebView2) e acessibilidade com NVDA/Narrator serão medidos sobre o workspace executável e fixture sintética em `S01` (`baseline-f0.md`) e `S06–S08`. Nenhum número de runtime é fabricado neste documento.
+
+---
+
+## 1. Crates Rust Centrais (`crates.io`, verificado em 2026-12-25)
+
+| Crate | Versão estável verificada | Licença | Repositório | Decisão |
+|---|---|---|---|---|
+| `tauri` | `2.13.1` *(alpha `3.0.0-alpha.7` ignorada)* | `Apache-2.0 OR MIT` | `github.com/tauri-apps/tauri` | **ADOTAR** |
+| `tauri-plugin-single-instance` | `2.5.5` *(alpha `3.0.0-alpha.3` ignorada)* | `Apache-2.0 OR MIT` | `github.com/tauri-apps/plugins-workspace` | **ADOTAR** |
+| `windows` | `0.101.0` | `MIT OR Apache-2.0` | `github.com/microsoft/windows-rs` | **ADOTAR** |
+| `rusqlite` | `0.44.0` | `MIT` | `github.com/rusqlite/rusqlite` | **ADOTAR** |
+| `libsqlite3-sys` *(transitiva de `rusqlite`)* | `0.41.0` | `MIT` | `github.com/rusqlite/rusqlite` | **ADOTAR** |
+
+*A versão exata da amalgamation SQLite embutida em `libsqlite3-sys` será travada e confirmada via `Cargo.lock` em `S01`.*
+
+### Auditoria por crate
+- **`tauri` v2 (`2.13.1`) e `tauri-plugin-single-instance` (`2.5.5`):**
+  - **Windows 11 sem admin:** Sim; utiliza o **WebView2 Runtime** já presente no sistema (`159.0.4402.78` verificado em [`ambiente.md`](ambiente.md)).
+  - **Superfície de privilégio e capabilities mínimas:**
+    - **Zero servidor HTTP / zero porta aberta:** IPC interno via `tauri::command`.
+    - **Zero shell genérico:** não instalar `tauri-plugin-shell` nem permitir execução de comandos arbitrários.
+    - **Zero filesystem irrestrito:** não conceder `fs:allow-*` genérico ao frontend; leitura/escrita passa pelo backend Rust (`PolicyEngine` + `second-sight-export` com preview/consentimento).
+    - **Capabilities mínimas em `src-tauri/capabilities/`:** apenas comandos explicitamente declarados e eventos de janela/tray necessários.
+  - **Risco RAM / WebView2:** risco principal para o orçamento `≤ 250 MiB`. Mitigação planejada: fechar/ocultar janela para o tray mantendo apenas o backend Rust ativo durante observação prolongada, e validar no benchmark de 30 min em `S01` (`baseline-f0.md`).
+  - **Single instance:** garante uma única instância por usuário interativo (`AC06` / §5).
+
+- **`windows` (`0.101.0`):**
+  - **Windows 11 sem admin:** Sim; bindings oficiais mantidos pela Microsoft.
+  - **Features mínimas:** habilitar apenas módulos estritamente necessários para `GetLastInputInfo`, eventos de sessão (`WM_WTSSESSION_CHANGE` / `WTS_SESSION_LOCK` / `WTS_SESSION_LOGOFF`), energia (`WM_POWERBROADCAST` / `PBT_APMSUSPEND`) e obtenção de identificador normalizado de app permitido (sem ler título, caminho, URL ou linha de comando).
+  - **Spike visual (`PR-10`):** features de `Windows.Graphics.Capture` ficam confinadas exclusivamente ao crate `second-sight-visual-spike` atrás da feature flag `visual_spike` desligada por padrão (`ADR-004`).
+  - **Comportamento fail-closed:** qualquer retorno de erro da API Win32/WinRT deve resultar em transição para `SAFE_OFF` / `unobserved`, nunca elevação de privilégio.
+
+- **`rusqlite` (`0.44.0`, feature `bundled`):**
+  - **Windows 11 sem admin:** Sim; SQLite compilado estaticamente sem depender de DLL externa.
+  - **Segurança e retenção:** `PRAGMA journal_mode = WAL`, `foreign_keys = ON`, `secure_delete = ON`, `busy_timeout = 5000`, `wal_checkpoint(TRUNCATE)` e `VACUUM` após exclusão (`ADR-002`).
+  - **Performance:** validar consultas de dashboard (`p95 ≤ 500 ms`) em base sintética de 30 dias em `S03`/`S09`.
+
+---
+
+## 2. Pacotes Frontend e Testes (`npm`, verificado em 2026-12-25)
+
+| Pacote | Versão verificada | Licença | Papel | Decisão |
+|---|---|---|---|---|
+| `react` | `19.3.1` | `MIT` | UI declarativa desktop-first | **ADOTAR** |
+| `react-dom` | `19.3.1` | `MIT` | Renderer DOM para WebView2 | **ADOTAR** |
+| `typescript` | `7.1.2` | `Apache-2.0` | Tipagem estrita dos DTOs e UI | **ADOTAR** |
+| `tailwindcss` | `4.3.5` | `MIT` | Design tokens Obsidian Mica | **ADOTAR** |
+| `@tailwindcss/vite` | `4.3.5` | `MIT` | Integração Tailwind v4 com Vite | **ADOTAR** |
+| `vite` | `8.4.6` | `MIT` | Build frontend e HMR local | **ADOTAR** |
+| `@tauri-apps/api` | `2.13.0` | `Apache-2.0 OR MIT` | Bindings tipados IPC Tauri v2 | **ADOTAR** |
+| `@tauri-apps/cli` | `2.13.1` | `Apache-2.0 OR MIT` | CLI dev/build Tauri v2 | **ADOTAR** |
+| `vitest` | `5.1.2` | `MIT` | Testes unitários de UI/componentes | **ADOTAR** |
+| `@playwright/test` | `1.66.1` | `Apache-2.0` | Testes E2E apenas em fixture sintética | **ADOTAR** |
+
+### Restrições obrigatórias para frontend e testes
+- Fixar todas as versões exatas via `package-lock.json` em `S01` (sem scripts de instalação não revisados).
+- Avaliar compatibilidade de `typescript 7.1.2` e `vite 8.4.6` com plugins do ecossistema React/Tailwind/Vitest durante o bootstrap de `S01` (se houver incompatibilidade de peer dependency, registrar pin estável no `package-lock.json` e atualizar este doc).
+- `Playwright` e `Vitest` executam **exclusivamente** contra fixtures sintéticas locais — nunca tocar no desktop real do usuário.
+- Garantir acessibilidade (teclado, foco, alto contraste, `prefers-reduced-motion`, DPI 100–200%, NVDA/Narrator) no WebView2 durante `S06–S08`.
+
+---
+
+## 3. Verificação de Compatibilidade de Licenças
+
+- Projeto Second Sight: **`MIT`** ([`LICENSE`](../../LICENSE)).
+- Dependências adotadas: apenas **`MIT`**, **`Apache-2.0`** e dual **`Apache-2.0 OR MIT`**.
+- **Nenhuma** dependência GPL/AGPL ou licença restritiva incompatível foi aprovada.
+
+---
+
+## 4. Comandos de verificação reproduzíveis
+
+```powershell
+# npm registry
+@('react','react-dom','tailwindcss','@tailwindcss/vite','vite','vitest','@playwright/test','typescript','@tauri-apps/api','@tauri-apps/cli') | ForEach-Object {
+  npm view $_ version license
+}
+
+# crates.io API
+$headers = @{ 'User-Agent' = 'SecondSightResearch/1.0' }
+@('tauri','tauri-plugin-single-instance','windows','rusqlite','libsqlite3-sys') | ForEach-Object {
+  $r = Invoke-RestMethod -Uri "https://crates.io/api/v1/crates/$_" -Headers $headers
+  "$_ -> $($r.crate.max_stable_version) ($($r.versions[0].license))"
+}
+```
