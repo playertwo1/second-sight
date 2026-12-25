@@ -9,8 +9,8 @@
 
 | Etapa | Escopo | Fatias / Checkpoints | Estado | Índice |
 |---|---|---|---|---|
-| **MVP 1.0 (Metadados)** | F0 a F4 (`PR-01` a `PR-09`) — treinador local sem visão/nuvem | `S00`–`S10` (`CP0`–`CP10`) | Em andamento (`CP0`–`CP9` concluídos; Onda 4 `S10` em execução) | [docs/roadmap/MVP.md](docs/roadmap/MVP.md) |
-| **Spike Visual (Gate)** | `PR-10` — captura one-shot só em fixture, feature flag `OFF` | `S11` (`CP11`) | Condicional a `CP10` | [docs/roadmap/mvp/S11-SPIKE-VISUAL.md](docs/roadmap/mvp/S11-SPIKE-VISUAL.md) |
+| **MVP 1.0 (Metadados)** | F0 a F4 (`PR-01` a `PR-09`) — treinador local sem visão/nuvem | `S00`–`S10` (`CP0`–`CP10`) | **Automatizados `PASS` (`CP0`–`CP10`) · Piloto 7d `PENDING_HUMAN_PILOT`** | [docs/roadmap/MVP.md](docs/roadmap/MVP.md) |
+| **Spike Visual (Gate)** | `PR-10` — captura one-shot só em fixture, feature flag `OFF` | `S11` (`CP11`) | **Bloqueada (aguarda piloto 7d + aprovação humana)** | [docs/roadmap/mvp/S11-SPIKE-VISUAL.md](docs/roadmap/mvp/S11-SPIKE-VISUAL.md) |
 | **Pós-MVP** | Perfis, IA local opcional (Ollama/`ort`), Lúmen/Segundamente/Command | Fora desta etapa | Condicional a `CP10` | [`docs/SPEC.md` §§2, 11, 13](docs/SPEC.md) |
 
 ---
