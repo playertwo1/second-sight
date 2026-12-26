@@ -4,12 +4,16 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rusqlite::backup::{Backup, StepResult};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use second_sight_core::DomainError;
 
 use crate::db::{apply_and_verify_pragmas, Storage};
 use crate::error::{map_io_err, map_sqlite_err};
-use crate::migrations::{verify_domain_tables, verify_required_triggers, verify_schema_version};
+use crate::migrations::{
+    run_migrations, verify_domain_tables, verify_domain_tables_for_version,
+    verify_required_triggers, verify_required_triggers_for_version, verify_schema_version,
+    verify_supported_schema_version, CURRENT_SCHEMA_VERSION,
+};
 
 const BACKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKUP_PAGES_PER_STEP: i32 = 64;
@@ -47,7 +51,11 @@ impl Storage {
 
     /// Valida integralmente o arquivo de backup antes de restaurar sobre a
     /// conexão atual: integridade, chaves estrangeiras, conjunto exato de
-    /// tabelas, triggers obrigatórios e versão do schema.
+    /// tabelas, triggers obrigatórios e versão do schema (`1..=CURRENT_SCHEMA_VERSION`).
+    ///
+    /// Abre o arquivo de origem em modo somente leitura para nunca modificar o
+    /// backup em disco; backups em versões anteriores são migrados em memória
+    /// e revalidados no schema atual antes de sobrescrever a conexão de destino.
     pub fn restore_from(&self, src_path: &Path) -> Result<(), DomainError> {
         if !src_path.exists() {
             return Err(DomainError::invalid_input(
@@ -55,14 +63,28 @@ impl Storage {
             ));
         }
 
-        let src = Connection::open(src_path).map_err(|e| map_sqlite_err(&e))?;
-        verify_backup_database(&src)?;
+        let src = Connection::open_with_flags(src_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| map_sqlite_err(&e))?;
+        let version = verify_backup_database_pre_migration(&src)?;
 
-        let mut dst = self.lock_conn()?;
-        run_backup_with_timeout(&src, &mut dst, BACKUP_TIMEOUT)?;
+        if version < CURRENT_SCHEMA_VERSION {
+            let mut staged = Connection::open_in_memory().map_err(|e| map_sqlite_err(&e))?;
+            run_backup_with_timeout(&src, &mut staged, BACKUP_TIMEOUT)?;
+            apply_and_verify_pragmas(&staged, false)?;
+            run_migrations(&mut staged)?;
+            verify_backup_database(&staged)?;
 
-        apply_and_verify_pragmas(&dst, false)?;
-        verify_backup_database(&dst)?;
+            let mut dst = self.lock_conn()?;
+            run_backup_with_timeout(&staged, &mut dst, BACKUP_TIMEOUT)?;
+            apply_and_verify_pragmas(&dst, false)?;
+            verify_backup_database(&dst)?;
+        } else {
+            let mut dst = self.lock_conn()?;
+            run_backup_with_timeout(&src, &mut dst, BACKUP_TIMEOUT)?;
+            apply_and_verify_pragmas(&dst, false)?;
+            verify_backup_database(&dst)?;
+        }
+
         Ok(())
     }
 
@@ -134,6 +156,15 @@ fn run_backup_with_timeout(
             }
         }
     }
+}
+
+fn verify_backup_database_pre_migration(conn: &Connection) -> Result<i64, DomainError> {
+    verify_integrity(conn)?;
+    verify_foreign_keys(conn)?;
+    let version = verify_supported_schema_version(conn)?;
+    verify_domain_tables_for_version(conn, version)?;
+    verify_required_triggers_for_version(conn, version)?;
+    Ok(version)
 }
 
 fn verify_backup_database(conn: &Connection) -> Result<(), DomainError> {

@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::app_state::AppState;
 
 pub(crate) const SETTING_RETENTION: &str = "retention_policy";
+pub(crate) const SETTING_IDLE_THRESHOLD_MS: &str = "idle_threshold_ms";
 const SETTING_CPU_LIMIT_PCT: &str = "cpu_limit_pct";
 const SETTING_PAUSE_ON_BATTERY: &str = "pause_on_battery_saver";
 const SETTING_SILENT_ALERTS: &str = "silent_alerts";
@@ -31,6 +32,10 @@ const SETTING_HIGH_CONTRAST: &str = "high_contrast";
 const DEFAULT_CPU_LIMIT_PCT: u32 = 5;
 const MIN_CPU_LIMIT_PCT: u32 = 1;
 const MAX_CPU_LIMIT_PCT: u32 = 20;
+
+pub(crate) const DEFAULT_IDLE_THRESHOLD_SECS: u32 = 120;
+const MIN_IDLE_THRESHOLD_SECS: u32 = 30;
+const MAX_IDLE_THRESHOLD_SECS: u32 = 900;
 
 /// Entrada redigida de auditoria exibida na Tela `10 — Privacidade`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +119,7 @@ pub struct IntegrationsLockedDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsDto {
     pub cpu_limit_pct: u32,
+    pub idle_threshold_secs: u32,
     pub pause_on_battery_saver: bool,
     pub silent_alerts: bool,
     pub reduced_motion: bool,
@@ -126,6 +132,7 @@ pub struct SettingsDto {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsUpdateDto {
     pub cpu_limit_pct: Option<u32>,
+    pub idle_threshold_secs: Option<u32>,
     pub pause_on_battery_saver: Option<bool>,
     pub silent_alerts: Option<bool>,
     pub reduced_motion: Option<bool>,
@@ -176,6 +183,20 @@ fn parse_u32_setting(raw: Option<&str>, default: u32) -> u32 {
     raw.and_then(|s| s.parse::<u32>().ok())
         .map(|v| v.clamp(MIN_CPU_LIMIT_PCT, MAX_CPU_LIMIT_PCT))
         .unwrap_or(default)
+}
+
+pub(crate) fn parse_idle_threshold_secs(raw: Option<&str>) -> u32 {
+    raw.and_then(|s| s.parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+        .map(|ms| {
+            let secs = u32::try_from(ms / 1_000).unwrap_or(MAX_IDLE_THRESHOLD_SECS);
+            secs.clamp(MIN_IDLE_THRESHOLD_SECS, MAX_IDLE_THRESHOLD_SECS)
+        })
+        .unwrap_or(DEFAULT_IDLE_THRESHOLD_SECS)
+}
+
+pub(crate) fn parse_idle_threshold_ms(raw: Option<&str>) -> u64 {
+    u64::from(parse_idle_threshold_secs(raw)) * 1_000
 }
 
 fn is_windows_reserved_name(segment: &str) -> bool {
@@ -340,29 +361,26 @@ pub(crate) fn compute_privacy_overview(
     let sessions = storage.list_sessions()?;
     let sessions_count = sessions.len() as u64;
 
-    let mut intervals_count = 0u64;
-    let mut aggregates_count = 0u64;
-    let mut stored_sessions = Vec::with_capacity(sessions.len());
-    for session in &sessions {
-        let intervals = storage.list_intervals(session.id)?;
-        intervals_count = intervals_count.saturating_add(intervals.len() as u64);
-        let mut aggs = storage.get_session_aggregates(session.id)?;
-        if aggs.is_empty() && !intervals.is_empty() {
-            aggs = storage.rebuild_session_aggregates(session.id)?;
-        }
-        aggregates_count = aggregates_count.saturating_add(aggs.len() as u64);
-        stored_sessions.push(StoredSessionSummaryDto {
-            id: session.id.as_hyphenated().to_string(),
-            started_at: session.started_at.clone(),
-            ended_at: session.ended_at.clone(),
-            state: session_state_to_label(session.state).to_owned(),
-        });
+    // Preserva backfill preguiçoso apenas para sessões que possuem intervalos sem agregados.
+    for session_id in storage.list_sessions_missing_aggregates()? {
+        let _ = storage.rebuild_session_aggregates(session_id)?;
     }
 
-    let audit_entries = storage.list_privacy_audit()?;
-    let privacy_audit: Vec<PrivacyAuditDto> = audit_entries
+    let (intervals_count, aggregates_count) = storage.count_activity_intervals_and_aggregates()?;
+
+    let stored_sessions: Vec<StoredSessionSummaryDto> = sessions
         .into_iter()
-        .take(25)
+        .map(|session| StoredSessionSummaryDto {
+            id: session.id.as_hyphenated().to_string(),
+            started_at: session.started_at,
+            ended_at: session.ended_at,
+            state: session_state_to_label(session.state).to_owned(),
+        })
+        .collect();
+
+    let privacy_audit: Vec<PrivacyAuditDto> = storage
+        .list_privacy_audit_recent(25)?
+        .into_iter()
         .map(PrivacyAuditDto::from)
         .collect();
 
@@ -465,6 +483,7 @@ pub(crate) fn execute_backup_local(
 
 pub(crate) fn read_settings(storage: &Storage) -> Result<SettingsDto, DomainError> {
     let cpu_raw = storage.get_setting(SETTING_CPU_LIMIT_PCT)?;
+    let idle_raw = storage.get_setting(SETTING_IDLE_THRESHOLD_MS)?;
     let battery_raw = storage.get_setting(SETTING_PAUSE_ON_BATTERY)?;
     let silent_raw = storage.get_setting(SETTING_SILENT_ALERTS)?;
     let motion_raw = storage.get_setting(SETTING_REDUCED_MOTION)?;
@@ -473,6 +492,7 @@ pub(crate) fn read_settings(storage: &Storage) -> Result<SettingsDto, DomainErro
 
     Ok(SettingsDto {
         cpu_limit_pct: parse_u32_setting(cpu_raw.as_deref(), DEFAULT_CPU_LIMIT_PCT),
+        idle_threshold_secs: parse_idle_threshold_secs(idle_raw.as_deref()),
         pause_on_battery_saver: parse_bool_setting(battery_raw.as_deref(), true),
         silent_alerts: parse_bool_setting(silent_raw.as_deref(), true),
         reduced_motion: parse_bool_setting(motion_raw.as_deref(), false),
@@ -502,6 +522,15 @@ pub(crate) fn update_settings(
             ));
         }
         storage.set_setting(SETTING_CPU_LIMIT_PCT, &cpu.to_string())?;
+    }
+    if let Some(idle_secs) = patch.idle_threshold_secs {
+        if !(MIN_IDLE_THRESHOLD_SECS..=MAX_IDLE_THRESHOLD_SECS).contains(&idle_secs) {
+            return Err(DomainError::invalid_input(
+                "limiar de inatividade deve estar entre 30 e 900 segundos",
+            ));
+        }
+        let idle_ms = u64::from(idle_secs) * 1_000;
+        storage.set_setting(SETTING_IDLE_THRESHOLD_MS, &idle_ms.to_string())?;
     }
     if let Some(battery) = patch.pause_on_battery_saver {
         storage.set_setting(
@@ -1753,5 +1782,146 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn privacy_overview_sql_optimization_backfills_aggregates_and_caps_audit_at_25() {
+        use second_sight_core::{
+            ActivityInterval, ActivityState, AppProfile, ConsentMode, ConsentRecord,
+            ObservationQuality, OpaqueAppId,
+        };
+        use second_sight_storage::StoredSession;
+        use std::collections::BTreeSet;
+
+        let storage = Storage::open_in_memory().expect("in-memory storage");
+        let app_id = OpaqueAppId::from_normalized_key("editor.exe");
+        storage
+            .upsert_app_profile(&AppProfile {
+                id: app_id,
+                app_key: "editor.exe".to_owned(),
+                label: "Editor".to_owned(),
+                consent_scope: ConsentMode::Metadata,
+                enabled: true,
+                created_at: current_utc_iso(),
+            })
+            .expect("upsert profile");
+
+        let mut allowed = BTreeSet::new();
+        allowed.insert(app_id);
+        let consent = ConsentRecord {
+            id: Uuid::new_v4(),
+            scope_version: 1,
+            mode: ConsentMode::Metadata,
+            approved_at: current_utc_iso(),
+            expires_at: "2099-01-01T00:00:00Z".to_owned(),
+            revoked_at: None,
+            policy_version: POLICY_VERSION.to_owned(),
+            allowed_app_ids: allowed,
+        };
+        storage.insert_consent_record(&consent).expect("consent");
+
+        let s1 = StoredSession {
+            id: Uuid::new_v4(),
+            consent_id: consent.id,
+            state: SessionState::Off,
+            started_at: current_utc_iso(),
+            ended_at: None,
+            planned_ms: 900_000,
+            last_heartbeat_ms: 5_000,
+            stop_reason: None,
+        };
+        let s2 = StoredSession {
+            id: Uuid::new_v4(),
+            consent_id: consent.id,
+            state: SessionState::Off,
+            started_at: current_utc_iso(),
+            ended_at: None,
+            planned_ms: 900_000,
+            last_heartbeat_ms: 8_000,
+            stop_reason: None,
+        };
+        storage.create_session(&s1).expect("s1");
+        storage.create_session(&s2).expect("s2");
+
+        storage
+            .insert_intervals(&[
+                ActivityInterval {
+                    id: Uuid::new_v4(),
+                    session_id: s1.id,
+                    app_id: Some(app_id),
+                    start_ms: 0,
+                    end_ms: 5_000,
+                    state: ActivityState::Active,
+                    quality: ObservationQuality::Observed,
+                },
+                ActivityInterval {
+                    id: Uuid::new_v4(),
+                    session_id: s2.id,
+                    app_id: Some(app_id),
+                    start_ms: 0,
+                    end_ms: 8_000,
+                    state: ActivityState::Active,
+                    quality: ObservationQuality::Observed,
+                },
+            ])
+            .expect("insert intervals");
+
+        // Apenas s1 pré-agregada; s2 deve ser preenchida lazily por compute_privacy_overview.
+        storage.rebuild_session_aggregates(s1.id).expect("agg s1");
+
+        for i in 0..32 {
+            storage
+                .append_privacy_audit(&format!("audit_evt_{i}"), "ok", POLICY_VERSION)
+                .expect("append audit");
+        }
+
+        let overview = compute_privacy_overview(&storage).expect("compute overview");
+        assert_eq!(overview.sessions_count, 2);
+        assert_eq!(overview.stored_sessions.len(), 2);
+        assert_eq!(overview.intervals_count, 2);
+        assert_eq!(overview.aggregates_count, 2);
+        assert_eq!(overview.privacy_audit.len(), 25);
+        assert!(storage
+            .list_sessions_missing_aggregates()
+            .expect("missing after overview")
+            .is_empty());
+    }
+
+    #[test]
+    fn settings_idle_threshold_persists_and_rejects_out_of_range() {
+        let storage = Storage::open_in_memory().expect("in-memory storage");
+        let initial = read_settings(&storage).expect("read initial");
+        assert_eq!(initial.idle_threshold_secs, DEFAULT_IDLE_THRESHOLD_SECS);
+
+        for invalid in [0, 29, 901, 3600] {
+            let err = update_settings(
+                &storage,
+                SettingsUpdateDto {
+                    idle_threshold_secs: Some(invalid),
+                    ..Default::default()
+                },
+            )
+            .expect_err("valor fora da faixa 30..=900 deve falhar");
+            assert_eq!(err.code, ErrorCode::InvalidInput);
+        }
+
+        let updated = update_settings(
+            &storage,
+            SettingsUpdateDto {
+                idle_threshold_secs: Some(300),
+                ..Default::default()
+            },
+        )
+        .expect("atualização válida de idle_threshold_secs");
+        assert_eq!(updated.idle_threshold_secs, 300);
+        assert_eq!(
+            storage
+                .get_setting(SETTING_IDLE_THRESHOLD_MS)
+                .expect("read raw ms"),
+            Some("300000".to_owned())
+        );
+
+        let reloaded = read_settings(&storage).expect("read reloaded");
+        assert_eq!(reloaded.idle_threshold_secs, 300);
     }
 }

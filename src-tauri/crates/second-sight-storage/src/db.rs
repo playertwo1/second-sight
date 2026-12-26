@@ -464,6 +464,50 @@ impl Storage {
             .map_err(|e| map_sqlite_err(&e))
     }
 
+    /// Retorna os IDs de sessões que possuem linhas em `activity_intervals`,
+    /// mas ainda não possuem agregados materializados em `session_aggregates`.
+    pub fn list_sessions_missing_aggregates(&self) -> Result<Vec<Uuid>, DomainError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT ai.session_id
+                 FROM activity_intervals ai
+                 WHERE NOT EXISTS (
+                     SELECT 1
+                     FROM session_aggregates sa
+                     WHERE sa.session_id = ai.session_id
+                 )",
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id_str: String = row.get(0)?;
+                Ok(Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()))
+            })
+            .map_err(|e| map_sqlite_err(&e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| map_sqlite_err(&e))
+    }
+
+    /// Retorna `(intervals_count, aggregates_count)` diretamente via `SELECT COUNT(*)`
+    /// sem hidratar linhas individuais.
+    pub fn count_activity_intervals_and_aggregates(&self) -> Result<(u64, u64), DomainError> {
+        let conn = self.lock_conn()?;
+        let (intervals_count, aggregates_count): (i64, i64) = conn
+            .query_row(
+                "SELECT
+                     (SELECT COUNT(*) FROM activity_intervals),
+                     (SELECT COUNT(*) FROM session_aggregates)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+        Ok((
+            intervals_count.max(0) as u64,
+            aggregates_count.max(0) as u64,
+        ))
+    }
+
     // -------------------------------------------------------------------------
     // Settings & Privacy Audit
     // -------------------------------------------------------------------------
@@ -540,6 +584,41 @@ impl Storage {
             .map_err(|e| map_sqlite_err(&e))?;
         let rows = stmt
             .query_map([], |row| {
+                let id_str: String = row.get(0)?;
+                let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil());
+                Ok(PrivacyAuditEntry {
+                    id,
+                    action: row.get(1)?,
+                    result: row.get(2)?,
+                    timestamp: row.get(3)?,
+                    policy_version: row.get(4)?,
+                })
+            })
+            .map_err(|e| map_sqlite_err(&e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| map_sqlite_err(&e))
+    }
+
+    /// Lista as `limit` entradas redigidas mais recentes de `privacy_audit`.
+    pub fn list_privacy_audit_recent(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<PrivacyAuditEntry>, DomainError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, action, result, timestamp, policy_version
+                 FROM privacy_audit
+                 ORDER BY timestamp DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt
+            .query_map([limit_i64], |row| {
                 let id_str: String = row.get(0)?;
                 let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil());
                 Ok(PrivacyAuditEntry {

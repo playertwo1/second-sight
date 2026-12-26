@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   activityStateLabel,
   formatDurationMs,
@@ -6,22 +6,43 @@ import {
   friendlyAppMeta,
   qualityLabel,
 } from "../components/format";
-import type { ActivityState, IntervalDto } from "../ipc/types";
+import { handleRovingKeyDown } from "../components/rovingFocus";
+import { SessionSwitcher } from "../components/SessionSwitcher";
+import type { ActivityState, IntervalDto, StoredSessionSummaryDto } from "../ipc/types";
 
 interface ActivityPageProps {
   intervals: IntervalDto[];
   dataSource: string;
+  storedSessions?: StoredSessionSummaryDto[];
+  selectedSessionId?: string | null;
   busyAction: boolean;
   onLoadDemo: () => void;
+  onSelectSession?: (sessionId: string | null) => void;
 }
 
 type StateFilter = "all" | ActivityState;
 
 type LaneKind = "app" | "idle" | "unobserved";
 
-export function ActivityPage({ intervals, dataSource, busyAction, onLoadDemo }: ActivityPageProps) {
+const FILTER_TABS: Array<{ id: StateFilter; label: string }> = [
+  { id: "all", label: "Todos" },
+  { id: "active", label: "Ativo" },
+  { id: "idle", label: "Ocioso" },
+  { id: "unobserved", label: "Não observado" },
+];
+
+export function ActivityPage({
+  intervals,
+  dataSource,
+  storedSessions = [],
+  selectedSessionId = null,
+  busyAction,
+  onLoadDemo,
+  onSelectSession,
+}: ActivityPageProps) {
   const [filter, setFilter] = useState<StateFilter>("all");
   const [scrubberMs, setScrubberMs] = useState<number>(0);
+  const filterTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const bounds = useMemo(() => {
     if (intervals.length === 0) return { min: 0, max: 1, span: 1 };
@@ -97,30 +118,45 @@ export function ActivityPage({ intervals, dataSource, busyAction, onLoadDemo }: 
             role="tablist"
             aria-label="Filtrar intervalos por estado"
             className="inline-flex rounded-lg p-1"
-            style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border)" }}
+            style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-control)" }}
           >
-            {([
-              { id: "all", label: "Todos" },
-              { id: "active", label: "Ativo" },
-              { id: "idle", label: "Ocioso" },
-              { id: "unobserved", label: "Não observado" },
-            ] as Array<{ id: StateFilter; label: string }>).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                role="tab"
-                aria-selected={filter === opt.id}
-                onClick={() => setFilter(opt.id)}
-                className="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
-                style={{
-                  backgroundColor: filter === opt.id ? "var(--bg-surface-2)" : "transparent",
-                  color: filter === opt.id ? "var(--text-1)" : "var(--text-2)",
-                  border: filter === opt.id ? "1px solid var(--border-strong)" : "1px solid transparent",
-                }}
-              >
-                {opt.label}
-              </button>
-            ))}
+            {FILTER_TABS.map((opt, idx) => {
+              const selected = filter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  ref={(el) => {
+                    filterTabRefs.current[idx] = el;
+                  }}
+                  id={`activity-tab-${opt.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  aria-controls="activity-intervals-panel"
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setFilter(opt.id)}
+                  onKeyDown={(e) =>
+                    handleRovingKeyDown(e, {
+                      items: FILTER_TABS,
+                      currentIndex: idx,
+                      orientation: "horizontal",
+                      onSelect: (nextOpt) => setFilter(nextOpt.id),
+                      itemRefs: filterTabRefs,
+                    })
+                  }
+                  className="min-h-[28px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors"
+                  style={{
+                    backgroundColor: selected ? "var(--bg-surface-2)" : "transparent",
+                    color: selected ? "var(--text-1)" : "var(--text-2)",
+                    border: selected
+                      ? "1px solid var(--border-control)"
+                      : "1px solid transparent",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
 
           <button type="button" disabled={busyAction} onClick={onLoadDemo} className="btn-secondary rounded-lg px-3 py-1.5 text-xs">
@@ -128,6 +164,15 @@ export function ActivityPage({ intervals, dataSource, busyAction, onLoadDemo }: 
           </button>
         </div>
       </header>
+
+      {onSelectSession && storedSessions.length > 0 && (
+        <SessionSwitcher
+          sessions={storedSessions}
+          selectedSessionId={selectedSessionId}
+          busy={busyAction}
+          onSelectSession={onSelectSession}
+        />
+      )}
 
       {dataSource === "fixture_demo" && intervals.length > 0 && (
         <div
@@ -291,7 +336,12 @@ export function ActivityPage({ intervals, dataSource, busyAction, onLoadDemo }: 
           </section>
 
           {/* Tabela limpa estritamente sem títulos, URLs, caminhos ou miniaturas */}
-          <section className="mica-panel overflow-hidden rounded-2xl" aria-label="Tabela limpa de intervalos">
+          <section
+            id="activity-intervals-panel"
+            role="tabpanel"
+            aria-labelledby={`activity-tab-${filter}`}
+            className="mica-panel overflow-hidden rounded-2xl"
+          >
             <div className="px-5 py-3.5" style={{ borderBottom: "1px solid var(--border)" }}>
               <h2 className="font-display text-sm font-semibold" style={{ color: "var(--text-1)" }}>
                 Intervalos registrados ({filteredIntervals.length})

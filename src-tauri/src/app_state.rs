@@ -32,7 +32,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::ipc::insights::PendingExportQueue;
-use crate::ipc::privacy_health::{parse_retention, SETTING_RETENTION};
+use crate::ipc::privacy_health::{
+    parse_idle_threshold_ms, parse_retention, SETTING_IDLE_THRESHOLD_MS, SETTING_RETENTION,
+};
 
 type SessionEventCallback = Arc<dyn Fn(&SessionSnapshot) + Send + Sync>;
 
@@ -471,9 +473,15 @@ impl AppState {
 
         let intervalizer = Arc::new(Mutex::new(SessionIntervalizer::default()));
         let last_end_ms = Arc::new(AtomicU64::new(0));
-        let source = Arc::new(WindowsActivitySource::with_default_idle(
+        let idle_threshold_ms = parse_idle_threshold_ms(
+            self.storage
+                .get_setting(SETTING_IDLE_THRESHOLD_MS)?
+                .as_deref(),
+        );
+        let source = Arc::new(WindowsActivitySource::new(
             Arc::clone(&self.consent),
             Arc::clone(&self.sensor),
+            idle_threshold_ms,
             Arc::new(SharedClock(Arc::clone(&self.clock))),
         ));
 
@@ -1486,5 +1494,49 @@ mod tests {
         quitting.store(true, Ordering::Release);
         watchdog.stop();
         assert!(t0.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn start_live_session_uses_persisted_idle_threshold_ms() {
+        let state = AppState::new_in_memory();
+        state
+            .storage
+            .set_setting(SETTING_IDLE_THRESHOLD_MS, "300000")
+            .expect("persist idle_threshold_ms");
+
+        let preview = state
+            .consent
+            .request_session(
+                Uuid::new_v4(),
+                ConsentMode::Metadata,
+                vec!["editor".to_owned()],
+                AllowedDurationMinutes::M15,
+            )
+            .expect("request session");
+        let active = state
+            .consent
+            .confirm(Uuid::new_v4(), preview.preview_id)
+            .expect("confirm session");
+        state
+            .start_live_session(&active)
+            .expect("start live session");
+
+        let configured_ms = state
+            .live_session
+            .lock()
+            .expect("lock live session")
+            .as_ref()
+            .expect("live session active")
+            .source
+            .idle_threshold_ms();
+        assert_eq!(configured_ms, 300_000);
+
+        finalize_live_session_shared(
+            &state.live_session,
+            &state.storage,
+            &state.pending_exports,
+            SessionState::Off,
+            StopReason::UserStopped,
+        );
     }
 }

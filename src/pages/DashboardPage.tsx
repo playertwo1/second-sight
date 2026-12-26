@@ -6,8 +6,16 @@ import {
   friendlyAppMeta,
   sessionStateMeta,
 } from "../components/format";
+import { SessionSwitcher } from "../components/SessionSwitcher";
 import { StatusBadge } from "../components/StatusBadge";
-import type { DashboardSummaryDto, IntervalDto, ScreenId, SessionSnapshot, TrayStatusDto } from "../ipc/types";
+import type {
+  DashboardSummaryDto,
+  IntervalDto,
+  ScreenId,
+  SessionSnapshot,
+  StoredSessionSummaryDto,
+  TrayStatusDto,
+} from "../ipc/types";
 
 interface DashboardPageProps {
   snapshot: SessionSnapshot;
@@ -15,9 +23,12 @@ interface DashboardPageProps {
   backendUnavailable?: boolean;
   summary: DashboardSummaryDto;
   intervals: IntervalDto[];
+  storedSessions?: StoredSessionSummaryDto[];
+  selectedSessionId?: string | null;
   busyAction: boolean;
   onNavigate: (screen: ScreenId) => void;
   onLoadDemo: () => void;
+  onSelectSession?: (sessionId: string | null) => void;
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
@@ -31,9 +42,12 @@ export function DashboardPage({
   backendUnavailable = false,
   summary,
   intervals,
+  storedSessions = [],
+  selectedSessionId = null,
   busyAction,
   onNavigate,
   onLoadDemo,
+  onSelectSession,
   onPause,
   onResume,
   onStop,
@@ -128,6 +142,15 @@ export function DashboardPage({
         </div>
       </header>
 
+      {onSelectSession && storedSessions.length > 0 && (
+        <SessionSwitcher
+          sessions={storedSessions}
+          selectedSessionId={selectedSessionId}
+          busy={busyAction}
+          onSelectSession={onSelectSession}
+        />
+      )}
+
       <section aria-label="Métricas resumidas da sessão" className="mica-panel grid grid-cols-2 overflow-hidden rounded-2xl md:grid-cols-5">
         {[
           { label: "Tempo ativo", value: formatDurationMs(summary.active_ms), sub: "Apps autorizados", color: "var(--ok)" },
@@ -221,6 +244,7 @@ export function DashboardPage({
                       fill={hoveredBucket === idx ? "#F2F3F5" : "#6C8CFF"}
                       stroke="#0A0B0D"
                       strokeWidth="1.5"
+                      role="img"
                       tabIndex={0}
                       aria-label={`Bloco ${summary.rhythm_buckets[idx]?.label}: ${formatDurationMs(summary.rhythm_buckets[idx]?.active_ms ?? 0)} ativo`}
                       onMouseEnter={() => setHoveredBucket(idx)}
