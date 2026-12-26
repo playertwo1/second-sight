@@ -2350,7 +2350,7 @@ fn create_v1_backup_fixture(path: &Path) -> (Uuid, Uuid) {
     let profile = make_profile("editor.exe", "Editor");
     conn.execute(
         "INSERT INTO app_profiles (id, app_key, label, consent_scope, enabled, created_at)
-         VALUES (?1, ?2, ?3, 'metadata', 1, ?4)",
+         VALUES (?1, ?2, ?3, 'METADATA', 1, ?4)",
         rusqlite::params![
             profile.id.as_hyphenated(),
             profile.app_key,
@@ -2363,7 +2363,7 @@ fn create_v1_backup_fixture(path: &Path) -> (Uuid, Uuid) {
     let consent = make_consent(&[profile.id]);
     conn.execute(
         "INSERT INTO consent_records (id, scope_version, mode, approved_at, expires_at, revoked_at, policy_version)
-         VALUES (?1, 1, 'metadata', ?2, ?3, NULL, ?4)",
+         VALUES (?1, 1, 'METADATA', ?2, ?3, NULL, ?4)",
         rusqlite::params![
             consent.id.as_hyphenated().to_string(),
             consent.approved_at,
