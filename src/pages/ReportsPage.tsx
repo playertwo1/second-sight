@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { parseIpcError } from "../components/format";
+import { handleRovingKeyDown } from "../components/rovingFocus";
 import {
   fallbackDocumentsFilePath,
   isNativeFileDialogAvailable,
@@ -76,6 +77,11 @@ function formatDurationMinutes(ms: number): string {
   return `${h}h ${String(m).padStart(2, "0")}m`;
 }
 
+const EXPORT_CONTENT_OPTIONS: Array<{ includePlans: boolean; label: string }> = [
+  { includePlans: false, label: "Relatório de sessões" },
+  { includePlans: true, label: "Planos revisáveis (.md)" },
+];
+
 export function ReportsPage({
   kpis,
   exportPreview,
@@ -93,6 +99,7 @@ export function ReportsPage({
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const userEditedDestinationRef = useRef(false);
   const formatRef = useRef<ExportFormat>(format);
+  const exportContentRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     formatRef.current = format;
@@ -312,34 +319,41 @@ export function ReportsPage({
 
         <div className="mt-4 space-y-4">
           <div role="radiogroup" aria-label="Conteúdo da exportação" className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={!includePlans}
-              onClick={() => setIncludePlans(false)}
-              className="rounded-lg px-3 py-1.5 text-xs font-medium"
-              style={{
-                backgroundColor: !includePlans ? "var(--accent-soft)" : "var(--bg-surface-2)",
-                color: !includePlans ? "var(--text-1)" : "var(--text-2)",
-                border: !includePlans ? "1px solid var(--accent)" : "1px solid var(--border)",
-              }}
-            >
-              Relatório de sessões
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={includePlans}
-              onClick={() => setIncludePlans(true)}
-              className="rounded-lg px-3 py-1.5 text-xs font-medium"
-              style={{
-                backgroundColor: includePlans ? "var(--accent-soft)" : "var(--bg-surface-2)",
-                color: includePlans ? "var(--text-1)" : "var(--text-2)",
-                border: includePlans ? "1px solid var(--accent)" : "1px solid var(--border)",
-              }}
-            >
-              Planos revisáveis (.md)
-            </button>
+            {EXPORT_CONTENT_OPTIONS.map((opt, idx) => {
+              const selected = includePlans === opt.includePlans;
+              return (
+                <button
+                  key={opt.label}
+                  ref={(el) => {
+                    exportContentRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setIncludePlans(opt.includePlans)}
+                  onKeyDown={(e) =>
+                    handleRovingKeyDown(e, {
+                      items: EXPORT_CONTENT_OPTIONS,
+                      currentIndex: idx,
+                      orientation: "both",
+                      onSelect: (nextOpt) => setIncludePlans(nextOpt.includePlans),
+                      itemRefs: exportContentRefs,
+                    })
+                  }
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium"
+                  style={{
+                    backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-surface-2)",
+                    color: selected ? "var(--text-1)" : "var(--text-2)",
+                    border: selected
+                      ? "1px solid var(--accent)"
+                      : "1px solid var(--border-control)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
 
           <div>
@@ -362,10 +376,10 @@ export function ReportsPage({
                 aria-label="Destino local do arquivo"
                 data-testid="export-destination-input"
                 placeholder={DEFAULT_EXPORT_DESTINATION}
-                className="font-mono-tabular min-w-0 flex-1 rounded-lg px-3 py-2 text-xs outline-none"
+                className="font-mono-tabular min-w-0 flex-1 rounded-lg px-3 py-2 text-xs"
                 style={{
                   backgroundColor: "var(--bg-root)",
-                  border: "1px solid var(--border-strong)",
+                  border: "1px solid var(--border-control)",
                   color: "var(--text-1)",
                 }}
               />

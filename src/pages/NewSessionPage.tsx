@@ -5,6 +5,7 @@ import {
   friendlyAppMeta,
   HARD_DENY_CATEGORIES,
 } from "../components/format";
+import { handleRovingKeyDown } from "../components/rovingFocus";
 import { StatusBadge } from "../components/StatusBadge";
 import type {
   AllowedDurationMinutes,
@@ -43,6 +44,7 @@ export function NewSessionPage({
     availableApps.filter((k) => ["code", "obsidian", "figma", "explorer"].includes(k)),
   );
   const initializedRef = useRef(selectedApps.length > 0);
+  const durationRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [duration, setDuration] = useState<AllowedDurationMinutes>("M30");
   const [search, setSearch] = useState("");
 
@@ -142,10 +144,10 @@ export function NewSessionPage({
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filtrar apps…"
               aria-label="Filtrar aplicativos permitidos"
-              className="rounded-lg px-3 py-1.5 text-xs outline-none"
+              className="rounded-lg px-3 py-1.5 text-xs"
               style={{
                 backgroundColor: "var(--bg-root)",
-                border: "1px solid var(--border-strong)",
+                border: "1px solid var(--border-control)",
                 color: "var(--text-1)",
               }}
             />
@@ -223,23 +225,38 @@ export function NewSessionPage({
                 role="radiogroup"
                 aria-label="Selecionar duração da sessão"
                 className="grid flex-1 grid-cols-2 gap-1.5 rounded-xl p-1"
-                style={{ backgroundColor: "var(--bg-root)", border: "1px solid var(--border)" }}
+                style={{ backgroundColor: "var(--bg-root)", border: "1px solid var(--border-control)" }}
               >
-                {DURATION_OPTIONS.map((opt) => {
+                {DURATION_OPTIONS.map((opt, idx) => {
                   const selected = duration === opt;
+                  const disabled = isLockedState || Boolean(preview);
                   return (
                     <button
                       key={opt}
+                      ref={(el) => {
+                        durationRadioRefs.current[idx] = el;
+                      }}
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      disabled={isLockedState || Boolean(preview)}
+                      tabIndex={selected ? 0 : -1}
+                      disabled={disabled}
                       onClick={() => setDuration(opt)}
+                      onKeyDown={(e) =>
+                        handleRovingKeyDown(e, {
+                          items: DURATION_OPTIONS,
+                          currentIndex: idx,
+                          orientation: "both",
+                          isDisabled: () => isLockedState || Boolean(preview),
+                          onSelect: (nextOpt) => setDuration(nextOpt),
+                          itemRefs: durationRadioRefs,
+                        })
+                      }
                       className="font-mono-tabular rounded-lg py-2 text-xs font-medium transition-colors"
                       style={{
                         backgroundColor: selected ? "var(--bg-surface-2)" : "transparent",
                         color: selected ? "var(--text-1)" : "var(--text-2)",
-                        border: selected ? "1px solid var(--border-strong)" : "1px solid transparent",
+                        border: selected ? "1px solid var(--border-control)" : "1px solid transparent",
                       }}
                     >
                       {formatDurationMinutes(opt)}

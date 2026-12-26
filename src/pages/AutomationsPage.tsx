@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useModalFocusTrap } from "../components/useModalFocusTrap";
 import type { AutomationPlanDto, OpportunityDto } from "../ipc/types";
 
 interface AutomationsPageProps {
@@ -82,22 +83,18 @@ export function AutomationsPage({
   );
   const [pendingDiscardPlan, setPendingDiscardPlan] = useState<AutomationPlanDto | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const discardModalRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     saveCheckedSteps(checkedSteps);
   }, [checkedSteps]);
 
-  useEffect(() => {
-    if (!pendingDiscardPlan) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busyAction) {
-        event.preventDefault();
-        setPendingDiscardPlan(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pendingDiscardPlan, busyAction]);
+  useModalFocusTrap({
+    open: Boolean(pendingDiscardPlan),
+    containerRef: discardModalRef,
+    onClose: () => setPendingDiscardPlan(null),
+    closeDisabled: busyAction,
+  });
 
   const effectiveOpportunityId = opportunities.some((opp) => opp.id === linkedOpportunityId)
     ? linkedOpportunityId
@@ -195,10 +192,10 @@ export function AutomationsPage({
                 }}
                 placeholder="Ex.: Organizar cópias sintéticas do projeto"
                 aria-label="Descrição voluntária da tarefa"
-                className="mt-1 w-full rounded-lg px-3 py-2 text-xs outline-none"
+                className="mt-1 w-full rounded-lg px-3 py-2 text-xs"
                 style={{
                   backgroundColor: "var(--bg-root)",
-                  border: "1px solid var(--border-strong)",
+                  border: "1px solid var(--border-control)",
                   color: "var(--text-1)",
                 }}
               />
@@ -211,10 +208,10 @@ export function AutomationsPage({
                 value={templateId}
                 onChange={(e) => setTemplateId(e.target.value)}
                 aria-label="Template seguro"
-                className="mt-1 w-full rounded-lg px-3 py-2 text-xs outline-none"
+                className="mt-1 w-full rounded-lg px-3 py-2 text-xs"
                 style={{
                   backgroundColor: "var(--bg-root)",
-                  border: "1px solid var(--border-strong)",
+                  border: "1px solid var(--border-control)",
                   color: "var(--text-1)",
                 }}
               >
@@ -233,10 +230,10 @@ export function AutomationsPage({
                 value={effectiveOpportunityId}
                 onChange={(e) => setLinkedOpportunityId(e.target.value)}
                 aria-label="Oportunidade vinculada (opcional)"
-                className="mt-1 w-full rounded-lg px-3 py-2 text-xs outline-none"
+                className="mt-1 w-full rounded-lg px-3 py-2 text-xs"
                 style={{
                   backgroundColor: "var(--bg-root)",
-                  border: "1px solid var(--border-strong)",
+                  border: "1px solid var(--border-control)",
                   color: "var(--text-1)",
                 }}
               >
@@ -405,7 +402,11 @@ export function AutomationsPage({
             }
           }}
         >
-          <div className="mica-elevated w-full max-w-lg rounded-2xl p-6">
+          <div
+            ref={discardModalRef}
+            tabIndex={-1}
+            className="mica-elevated w-full max-w-lg rounded-2xl p-6"
+          >
             <h3
               id="discard-plan-dialog-title"
               className="font-display text-lg font-semibold"

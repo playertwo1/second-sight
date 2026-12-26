@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { parseIpcError } from "../components/format";
+import { handleRovingKeyDown } from "../components/rovingFocus";
+import { useModalFocusTrap } from "../components/useModalFocusTrap";
 import {
   privacyBackupLocal,
   privacyDeleteData,
@@ -77,6 +79,10 @@ export function PrivacyPage({
   // Modal de confirmação explícita para restauração de backup local (P2).
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreConfirmed, setRestoreConfirmed] = useState(false);
+
+  const retentionRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const restoreModalRef = useRef<HTMLDivElement>(null);
+  const deleteModalRef = useRef<HTMLDivElement>(null);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -265,6 +271,23 @@ export function PrivacyPage({
 
   const busy = busyAction || localBusy;
 
+  useModalFocusTrap({
+    open: restoreOpen,
+    containerRef: restoreModalRef,
+    onClose: () => {
+      setRestoreOpen(false);
+      setRestoreConfirmed(false);
+    },
+    closeDisabled: busy,
+  });
+
+  useModalFocusTrap({
+    open: deleteOpen,
+    containerRef: deleteModalRef,
+    onClose: () => setDeleteOpen(false),
+    closeDisabled: busy,
+  });
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
@@ -375,22 +398,36 @@ export function PrivacyPage({
           aria-label="Selecionar período de retenção"
           className="mt-4 grid gap-2 sm:grid-cols-4"
         >
-          {RETENTION_OPTIONS.map((opt) => {
+          {RETENTION_OPTIONS.map((opt, idx) => {
             const active = (overview?.retention_policy ?? "days30") === opt.value;
             return (
               <button
                 key={opt.value}
+                ref={(el) => {
+                  retentionRadioRefs.current[idx] = el;
+                }}
                 type="button"
                 role="radio"
                 aria-checked={active}
+                tabIndex={active ? 0 : -1}
                 disabled={busy}
                 onClick={() => void handleRetentionChange(opt.value)}
+                onKeyDown={(e) =>
+                  handleRovingKeyDown(e, {
+                    items: RETENTION_OPTIONS,
+                    currentIndex: idx,
+                    orientation: "both",
+                    isDisabled: () => busy,
+                    onSelect: (nextOpt) => void handleRetentionChange(nextOpt.value),
+                    itemRefs: retentionRadioRefs,
+                  })
+                }
                 className="rounded-xl px-3.5 py-3 text-left transition-colors"
                 style={{
                   backgroundColor: active ? "var(--accent-soft)" : "var(--bg-surface-2)",
                   border: active
-                    ? "1px solid rgba(108, 140, 255, 0.5)"
-                    : "1px solid var(--border)",
+                    ? "1px solid var(--accent)"
+                    : "1px solid var(--border-control)",
                   color: active ? "var(--text-1)" : "var(--text-2)",
                 }}
               >
@@ -434,10 +471,10 @@ export function PrivacyPage({
                   setBackupPath(e.target.value);
                 }}
                 data-testid="backup-path-input"
-                className="font-mono-tabular min-w-0 flex-1 rounded-lg px-3 py-2 text-xs outline-none"
+                className="font-mono-tabular min-w-0 flex-1 rounded-lg px-3 py-2 text-xs"
                 style={{
                   backgroundColor: "var(--bg-root)",
-                  border: "1px solid var(--border-strong)",
+                  border: "1px solid var(--border-control)",
                   color: "var(--text-1)",
                 }}
               />
@@ -554,8 +591,18 @@ export function PrivacyPage({
           aria-modal="true"
           aria-label="Confirmar restauração de backup local"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !busy) {
+              setRestoreOpen(false);
+              setRestoreConfirmed(false);
+            }
+          }}
         >
-          <div className="mica-elevated w-full max-w-lg rounded-2xl p-6">
+          <div
+            ref={restoreModalRef}
+            tabIndex={-1}
+            className="mica-elevated w-full max-w-lg rounded-2xl p-6"
+          >
             <h3 className="font-display text-lg font-semibold" style={{ color: "var(--text-1)" }}>
               Confirmar restauração de backup local
             </h3>
@@ -632,8 +679,17 @@ export function PrivacyPage({
           aria-modal="true"
           aria-label="Confirmar exclusão em cascata"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !busy) {
+              setDeleteOpen(false);
+            }
+          }}
         >
-          <div className="mica-elevated w-full max-w-lg rounded-2xl p-6">
+          <div
+            ref={deleteModalRef}
+            tabIndex={-1}
+            className="mica-elevated w-full max-w-lg rounded-2xl p-6"
+          >
             <h3 className="font-display text-lg font-semibold" style={{ color: "var(--text-1)" }}>
               Confirmar exclusão de dados locais
             </h3>
@@ -690,10 +746,10 @@ export function PrivacyPage({
                         aria-label="Sessão armazenada para excluir"
                         value={effectiveSessionId}
                         onChange={(e) => setSelectedSessionId(e.target.value)}
-                        className="font-mono-tabular mt-1 w-full rounded-lg px-2.5 py-2 text-xs outline-none"
+                        className="font-mono-tabular mt-1 w-full rounded-lg px-2.5 py-2 text-xs"
                         style={{
                           backgroundColor: "var(--bg-root)",
-                          border: "1px solid var(--border-strong)",
+                          border: "1px solid var(--border-control)",
                           color: "var(--text-1)",
                         }}
                       >
@@ -717,10 +773,10 @@ export function PrivacyPage({
                     max={3650}
                     value={deleteDays}
                     onChange={(e) => setDeleteDays(Math.max(1, Number(e.target.value) || 1))}
-                    className="font-mono-tabular mt-1 w-28 rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                    className="font-mono-tabular mt-1 w-28 rounded-lg px-2.5 py-1.5 text-xs"
                     style={{
                       backgroundColor: "var(--bg-root)",
-                      border: "1px solid var(--border-strong)",
+                      border: "1px solid var(--border-control)",
                       color: "var(--text-1)",
                     }}
                   />

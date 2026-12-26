@@ -92,10 +92,10 @@ export function ShortcutsPage({
           }}
           placeholder="Buscar por ação ou atalho (ex.: paleta, Ctrl+P)…"
           aria-label="Buscar atalhos"
-          className="min-w-[240px] flex-1 rounded-lg px-3 py-2 text-xs outline-none"
+          className="min-w-[240px] flex-1 rounded-lg px-3 py-2 text-xs"
           style={{
             backgroundColor: "var(--bg-surface)",
-            border: "1px solid var(--border-strong)",
+            border: "1px solid var(--border-control)",
             color: "var(--text-1)",
           }}
         />
@@ -106,10 +106,10 @@ export function ShortcutsPage({
             setAppFilter(e.target.value);
             onSearch(query, e.target.value);
           }}
-          className="rounded-lg px-3 py-2 text-xs outline-none"
+          className="rounded-lg px-3 py-2 text-xs"
           style={{
             backgroundColor: "var(--bg-surface)",
-            border: "1px solid var(--border-strong)",
+            border: "1px solid var(--border-control)",
             color: "var(--text-1)",
           }}
         >

@@ -251,10 +251,10 @@ export function OpportunityDetailPage({
                   aria-label="Antes em segundos"
                   value={baselineSec}
                   onChange={(e) => setBaselineSec(e.target.value)}
-                  className="font-mono-tabular mt-1 w-full rounded-lg px-3 py-2 text-xs outline-none"
+                  className="font-mono-tabular mt-1 w-full rounded-lg px-3 py-2 text-xs"
                   style={{
                     backgroundColor: "var(--bg-root)",
-                    border: "1px solid var(--border-strong)",
+                    border: "1px solid var(--border-control)",
                     color: "var(--text-1)",
                   }}
                 />
@@ -268,10 +268,10 @@ export function OpportunityDetailPage({
                   aria-label="Depois em segundos"
                   value={alternativeSec}
                   onChange={(e) => setAlternativeSec(e.target.value)}
-                  className="font-mono-tabular mt-1 w-full rounded-lg px-3 py-2 text-xs outline-none"
+                  className="font-mono-tabular mt-1 w-full rounded-lg px-3 py-2 text-xs"
                   style={{
                     backgroundColor: "var(--bg-root)",
-                    border: "1px solid var(--border-strong)",
+                    border: "1px solid var(--border-control)",
                     color: "var(--text-1)",
                   }}
                 />
@@ -288,10 +288,10 @@ export function OpportunityDetailPage({
                 aria-label="Frequência semanal declarada"
                 value={weeklyFrequency}
                 onChange={(e) => setWeeklyFrequency(e.target.value)}
-                className="font-mono-tabular mt-1 w-full rounded-lg px-3 py-2 text-xs outline-none"
+                className="font-mono-tabular mt-1 w-full rounded-lg px-3 py-2 text-xs"
                 style={{
                   backgroundColor: "var(--bg-root)",
-                  border: "1px solid var(--border-strong)",
+                  border: "1px solid var(--border-control)",
                   color: "var(--text-1)",
                 }}
               />
@@ -339,10 +339,10 @@ export function OpportunityDetailPage({
           maxLength={512}
           placeholder="Nota voluntária (sem URLs, caminhos de arquivo ou senhas)…"
           aria-label="Nota voluntária"
-          className="mt-3 w-full rounded-lg px-3 py-2 text-xs outline-none"
+          className="mt-3 w-full rounded-lg px-3 py-2 text-xs"
           style={{
             backgroundColor: "var(--bg-root)",
-            border: "1px solid var(--border-strong)",
+            border: "1px solid var(--border-control)",
             color: "var(--text-1)",
           }}
         />
