@@ -1,13 +1,26 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { formatOpportunityStatusLabel, formatVerdictLabel } from "./components/format";
+import { coalesceTimelineBlocks, findIntervalAtTimestamp } from "./components/timeline";
 import { setIpcTransport } from "./ipc/client";
 import { createMockIpcTransport } from "./ipc/mockRuntime";
+import { ActivityPage } from "./pages/ActivityPage";
 import { AutomationsPage } from "./pages/AutomationsPage";
+import { DashboardPage } from "./pages/DashboardPage";
 import { NewSessionPage } from "./pages/NewSessionPage";
 import { OnboardingPage } from "./pages/OnboardingPage";
+import { OpportunityDetailPage } from "./pages/OpportunityDetailPage";
 import { ReportsPage } from "./pages/ReportsPage";
-import type { AutomationPlanDto, SessionSnapshot, WeeklyReportKpisDto } from "./ipc/types";
+import type {
+  AutomationPlanDto,
+  DashboardSummaryDto,
+  IntervalDto,
+  OpportunityDto,
+  SessionSnapshot,
+  TrayStatusDto,
+  WeeklyReportKpisDto,
+} from "./ipc/types";
 
 const BASE_SNAPSHOT: SessionSnapshot = {
   schema_version: 1,
@@ -418,5 +431,280 @@ describe("Bundled Active Insights — A11y, Idle Timeout & Session Switcher", ()
       expect(screen.getByText("VS Code")).toBeTruthy();
       expect(screen.queryByTestId("session-switcher-historical-badge")).toBeNull();
     });
+  });
+
+  it("pagina tabela com 1.200+ intervalos em 50 linhas/página, usa busca binária no scrubber, coalesce blocos sem mesclar unobserved e reseta página ao filtrar", () => {
+    // Gera 1.200 intervalos alternando blocos ativos, ociosos e lacunas não observadas.
+    const denseIntervals: IntervalDto[] = [];
+    let cursor = 0;
+    for (let i = 0; i < 1200; i += 1) {
+      const duration = 5_000;
+      const isUnobserved = i >= 500 && i < 520;
+      const isIdle = i >= 800 && i < 820;
+      const state = isUnobserved ? "unobserved" : isIdle ? "idle" : "active";
+      denseIntervals.push({
+        id: `int-${i}`,
+        session_id: "dense-session",
+        app_id: isUnobserved || isIdle ? null : "app-code",
+        app_key: isUnobserved || isIdle ? null : "code",
+        app_label: isUnobserved ? null : isIdle ? null : "VS Code",
+        start_ms: cursor,
+        end_ms: cursor + duration,
+        duration_ms: duration,
+        state,
+        quality: isUnobserved ? "gap" : isIdle ? "estimated_idle" : "observed",
+      });
+      cursor += duration;
+    }
+
+    // Verifica helper de coalescência: <= 120 blocos por lane de mesmo estado e nunca mescla unobserved com active/idle.
+    const coalesced = coalesceTimelineBlocks(denseIntervals, 0, cursor, 120);
+    expect(coalesced.length).toBeLessThanOrEqual(125);
+    const unobservedBlocks = coalesced.filter((b) => b.state === "unobserved");
+    expect(unobservedBlocks.length).toBeGreaterThan(0);
+    for (const blk of unobservedBlocks) {
+      expect(blk.start_ms).toBeGreaterThanOrEqual(500 * 5_000);
+      expect(blk.end_ms).toBeLessThanOrEqual(520 * 5_000);
+    }
+
+    // Verifica busca binária em limites, meio e intervalo de duração zero (start_ms === end_ms).
+    expect(findIntervalAtTimestamp([], 100)).toBeNull();
+    expect(findIntervalAtTimestamp(denseIntervals, 505 * 5_000)?.state).toBe("unobserved");
+    expect(findIntervalAtTimestamp(denseIntervals, cursor)?.id).toBe("int-1199");
+    const zeroDur: IntervalDto[] = [
+      {
+        id: "zero-1",
+        session_id: "s0",
+        app_id: "app-code",
+        app_key: "code",
+        app_label: "VS Code",
+        start_ms: 1000,
+        end_ms: 1000,
+        duration_ms: 0,
+        state: "active",
+        quality: "observed",
+      },
+    ];
+    expect(findIntervalAtTimestamp(zeroDur, 1000)?.id).toBe("zero-1");
+
+    render(
+      <ActivityPage
+        intervals={denseIntervals}
+        dataSource="session"
+        busyAction={false}
+        onLoadDemo={vi.fn()}
+      />,
+    );
+
+    // Cabeçalho exibe o total completo (1200), mas tabela renderiza apenas 50 linhas por página.
+    expect(screen.getByText("Intervalos registrados (1200)")).toBeTruthy();
+    expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 1 de 24");
+    const table = screen.getByRole("table");
+    expect(within(table).getAllByRole("row").length).toBe(51); // 1 header + 50 rows
+
+    // Swimlane de VS Code é coalescida para <= 120 blocos visuais.
+    const appLane = document.querySelector('[data-lane-kind="app"]');
+    expect(appLane).not.toBeNull();
+    expect(appLane?.querySelectorAll('[data-testid="swimlane-block"]').length).toBeLessThanOrEqual(120);
+
+    // Scrubber via busca binária atualiza o tooltip para o bloco unobserved no meio da sessão.
+    const scrubber = screen.getByRole("slider", { name: "Scrubber da linha do tempo" });
+    fireEvent.change(scrubber, { target: { value: String(505 * 5_000) } });
+    expect(screen.getByTestId("activity-scrubber-tooltip").textContent).toContain(
+      "Intervalo não observado",
+    );
+
+    // Avança para página 2 e depois troca o filtro -> página reseta para página 1.
+    const nextBtn = screen.getByRole("button", { name: "Próxima página" });
+    const prevBtn = screen.getByRole("button", { name: "Página anterior" }) as HTMLButtonElement;
+    expect(prevBtn.disabled).toBe(true);
+    fireEvent.click(nextBtn);
+    expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 2 de 24");
+    expect(prevBtn.disabled).toBe(false);
+
+    // Filtra para "Não observado" (20 itens -> 1 página, sem controles de paginação) e volta para "Todos" (Página 1).
+    fireEvent.click(screen.getByRole("tab", { name: "Não observado" }));
+    expect(screen.getByText("Intervalos registrados (20)")).toBeTruthy();
+    expect(within(screen.getByRole("table")).getAllByRole("row").length).toBe(21);
+    expect(screen.queryByTestId("activity-pagination-status")).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Todos" }));
+    expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 1 de 24");
+  });
+
+  it("localiza rótulos de veredito/status, oculta rule_key@rule_version e exige confirmação acessível com Escape ao descartar oportunidade", async () => {
+    expect(formatVerdictLabel("useful")).toBe("Útil");
+    expect(formatVerdictLabel("not_applicable")).toBe("Não se aplica");
+    expect(formatVerdictLabel("dismiss")).toBe("Descartada");
+    expect(formatOpportunityStatusLabel("open")).toBe("Aberta");
+    expect(formatOpportunityStatusLabel("reviewed")).toBe("Revisada");
+    expect(formatOpportunityStatusLabel("dismissed")).toBe("Descartada");
+
+    const opp: OpportunityDto = {
+      id: "opp-1",
+      session_id: "sess-1",
+      rule_key: "R01_CONTEXT_SWITCH",
+      rule_version: 2,
+      kind: "shortcut",
+      hypothesis: "Alternância frequente entre editor e explorador pode ser reduzida com paleta rápida.",
+      confidence: "medium",
+      status: "dismissed",
+      observation_kind: "metadata",
+      evidence_id: "ev-1",
+      interval_count: 12,
+      count: 6,
+      window_ms: 600_000,
+      coverage_bps: 8500,
+      coverage_pct: 85,
+      bounded_range: "00:00–10:00",
+      limitation: "Somente metadados locais",
+      next_action: "Testar atalho Ctrl+P",
+      created_at: "2026-12-26T00:00:00Z",
+      review_note: null,
+      review_verdict: "dismiss",
+    };
+
+    const onReview = vi.fn().mockResolvedValue(true);
+
+    render(
+      <OpportunityDetailPage
+        opportunity={opp}
+        trials={[]}
+        trialSummary={null}
+        busyAction={false}
+        onReview={onReview}
+        onRecordTrial={vi.fn().mockResolvedValue(undefined)}
+        onLoadTrials={vi.fn().mockResolvedValue(undefined)}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    // Exibe hipótese limpa sem expor rule_key@rule_version nem enums crus em inglês.
+    expect(screen.getByText(opp.hypothesis)).toBeTruthy();
+    expect(screen.queryByText(/R01_CONTEXT_SWITCH@2/)).toBeNull();
+    const statusText = screen.getByTestId("review-verdict-status").textContent ?? "";
+    expect(statusText).toContain("Descartada");
+    expect(statusText).not.toContain("dismiss");
+
+    // Preenche nota voluntária e clica em Descartar -> abre modal sem chamar onReview ainda.
+    const noteInput = screen.getByLabelText("Nota voluntária") as HTMLTextAreaElement;
+    fireEvent.change(noteInput, { target: { value: "Não relevante para minha rotina" } });
+
+    const discardBtn = screen.getByRole("button", { name: "Descartar" });
+    discardBtn.focus();
+    fireEvent.click(discardBtn);
+    expect(onReview).not.toHaveBeenCalled();
+
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar descarte da oportunidade" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Escape cancela, fecha o modal, restaura o foco e preserva a nota voluntária.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Confirmar descarte da oportunidade" })).toBeNull();
+    });
+    expect(onReview).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(discardBtn);
+    expect(noteInput.value).toBe("Não relevante para minha rotina");
+
+    // Reabre e confirma -> chama onReview("opp-1", "dismiss", nota) e limpa safeNote após sucesso.
+    fireEvent.click(discardBtn);
+    const reopened = await screen.findByRole("dialog", { name: "Confirmar descarte da oportunidade" });
+    fireEvent.click(within(reopened).getByRole("button", { name: "Confirmar descarte" }));
+
+    await waitFor(() => {
+      expect(onReview).toHaveBeenCalledWith("opp-1", "dismiss", "Não relevante para minha rotina");
+      expect(screen.queryByRole("dialog", { name: "Confirmar descarte da oportunidade" })).toBeNull();
+    });
+    expect(noteInput.value).toBe("");
+  });
+
+  it("remove prefixos Tela 01–04 e jargão técnico de Rust/SQLite nas telas de Onboarding, Dashboard, Nova Sessão e Atividade", () => {
+    const emptySummary: DashboardSummaryDto = {
+      session_state: "OFF",
+      session_id: null,
+      active_ms: 0,
+      idle_ms: 0,
+      unobserved_ms: 0,
+      total_ms: 0,
+      coverage_pct: 0,
+      transitions: 0,
+      app_breakdown: [],
+      rhythm_buckets: [],
+      data_source: "empty",
+    };
+    const idleTray: TrayStatusDto = {
+      state: "OFF",
+      label: "Second Sight — Desligado",
+      remaining_seconds: 0,
+      indicator_healthy: true,
+    };
+
+    const { unmount: unmountOnboarding } = render(
+      <OnboardingPage sessionState="OFF" onNavigate={vi.fn()} />,
+    );
+    expect(screen.getByText("Consentimento inicial")).toBeTruthy();
+    expect(screen.queryByText(/Tela 01/)).toBeNull();
+    const diagram = screen.getByRole("img", { name: /Lista de bloqueio.*Apps permitidos.*Armazenamento local/ });
+    expect(diagram.textContent).toContain("Lista de bloqueio");
+    expect(diagram.textContent).toContain("Apps permitidos");
+    expect(diagram.textContent).toContain("Armazenamento local");
+    expect(diagram.textContent).not.toContain("HardDenyList");
+    expect(diagram.textContent).not.toContain("KnownSafe");
+    expect(diagram.textContent).not.toContain("SQLite WAL");
+    unmountOnboarding();
+
+    const { unmount: unmountDashboard } = render(
+      <DashboardPage
+        snapshot={BASE_SNAPSHOT}
+        trayStatus={idleTray}
+        summary={emptySummary}
+        intervals={[]}
+        busyAction={false}
+        onNavigate={vi.fn()}
+        onLoadDemo={vi.fn()}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onStop={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Visão geral")).toBeTruthy();
+    expect(screen.queryByText(/Tela 02/)).toBeNull();
+    unmountDashboard();
+
+    const { unmount: unmountSession } = render(
+      <NewSessionPage
+        snapshot={BASE_SNAPSHOT}
+        availableApps={["code", "obsidian"]}
+        preview={null}
+        busyAction={false}
+        onRequestPreview={vi.fn()}
+        onConfirmPreview={vi.fn()}
+        onCancelPreview={vi.fn()}
+        onResetSafeOff={vi.fn()}
+        onStopSession={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Consentimento explícito")).toBeTruthy();
+    expect(screen.queryByText(/Tela 03/)).toBeNull();
+    expect(screen.getByText("Aplicativos autorizados para coleta de metadados.")).toBeTruthy();
+    expect(
+      screen.getByText("Bloqueadas por padrão de privacidade. Não podem ser ativadas pela interface."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/KnownSafe/)).toBeNull();
+    expect(screen.queryByText(/núcleo Rust/)).toBeNull();
+    unmountSession();
+
+    const { unmount: unmountActivity } = render(
+      <ActivityPage
+        intervals={[]}
+        dataSource="empty"
+        busyAction={false}
+        onLoadDemo={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Linha do tempo")).toBeTruthy();
+    expect(screen.queryByText(/Tela 04/)).toBeNull();
+    unmountActivity();
   });
 });

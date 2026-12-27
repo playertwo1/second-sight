@@ -412,7 +412,11 @@ export default function App() {
   }, [dismissError, refreshInsights, reportActionError]);
 
   const handleReviewOpportunity = useCallback(
-    async (opportunityId: string, verdict: FeedbackVerdict, safeNote?: string) => {
+    async (
+      opportunityId: string,
+      verdict: FeedbackVerdict,
+      safeNote?: string,
+    ): Promise<boolean> => {
       setBusyAction(true);
       dismissError();
       try {
@@ -422,8 +426,10 @@ export default function App() {
           opportunities.map((o) => o.id),
         );
         setKpis(nextKpis);
+        return true;
       } catch (err) {
         reportActionError(err);
+        return false;
       } finally {
         setBusyAction(false);
       }
@@ -729,6 +735,29 @@ export default function App() {
     }
   }, [dismissError, refreshAll, reportActionError]);
 
+  const onLoadDemo = useCallback(() => {
+    void handleLoadDemo();
+  }, [handleLoadDemo]);
+
+  const onSelectSession = useCallback(
+    (id: string | null) => {
+      void handleSelectSession(id);
+    },
+    [handleSelectSession],
+  );
+
+  const onPause = useCallback(() => {
+    void handlePause();
+  }, [handlePause]);
+
+  const onResume = useCallback(() => {
+    void handleResume();
+  }, [handleResume]);
+
+  const onStop = useCallback(() => {
+    void handleStop();
+  }, [handleStop]);
+
   return (
     <>
       <AppShell
@@ -766,11 +795,11 @@ export default function App() {
             selectedSessionId={selectedSessionId}
             busyAction={busyAction}
             onNavigate={handleNavigate}
-            onLoadDemo={() => void handleLoadDemo()}
-            onSelectSession={(id) => void handleSelectSession(id)}
-            onPause={() => void handlePause()}
-            onResume={() => void handleResume()}
-            onStop={() => void handleStop()}
+            onLoadDemo={onLoadDemo}
+            onSelectSession={onSelectSession}
+            onPause={onPause}
+            onResume={onResume}
+            onStop={onStop}
           />
         )}
         {activeScreen === "session" && (
@@ -784,7 +813,7 @@ export default function App() {
             onConfirmPreview={(previewId) => void handleConfirmPreview(previewId)}
             onCancelPreview={() => void handleCancelPreview()}
             onResetSafeOff={() => void handleResetSafeOff()}
-            onStopSession={() => void handleStop()}
+            onStopSession={onStop}
           />
         )}
         {activeScreen === "activity" && (
@@ -794,8 +823,8 @@ export default function App() {
             storedSessions={storedSessions}
             selectedSessionId={selectedSessionId}
             busyAction={busyAction}
-            onLoadDemo={() => void handleLoadDemo()}
-            onSelectSession={(id) => void handleSelectSession(id)}
+            onLoadDemo={onLoadDemo}
+            onSelectSession={onSelectSession}
           />
         )}
         {activeScreen === "opportunities" && (

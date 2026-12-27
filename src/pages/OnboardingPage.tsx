@@ -68,7 +68,7 @@ export function OnboardingPage({
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="font-mono-tabular text-[11px] uppercase tracking-widest" style={{ color: "var(--text-3)" }}>
-            Tela 01 · Consentimento inicial
+            Consentimento inicial
           </p>
           <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
             Second Sight começa sempre desligado
@@ -260,7 +260,7 @@ export function OnboardingPage({
             viewBox="0 0 880 138"
             className="h-auto w-full min-w-[640px]"
             role="img"
-            aria-label="Diagrama: Evento do SO passa por HardDenyList, KnownSafeCatalog e ConsentManager antes de chegar ao SQLite WAL local; falhas desviam para SAFE_OFF"
+            aria-label="Diagrama: Evento do SO passa por Lista de bloqueio, Apps permitidos e Consentimento antes de chegar ao Armazenamento local; falhas desviam para SAFE_OFF"
           >
             <defs>
               <marker id="arrow-muted" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
@@ -273,10 +273,10 @@ export function OnboardingPage({
 
             {[
               { x: 12, title: "1. Evento do SO", sub: "Estado / foco" },
-              { x: 192, title: "2. HardDenyList", sub: "9 categorias travadas" },
-              { x: 372, title: "3. KnownSafe", sub: "Allowlist explícita" },
-              { x: 552, title: "4. ConsentManager", sub: "Prazo + escopo SHA" },
-              { x: 732, title: "5. SQLite WAL", sub: "Metadados locais" },
+              { x: 192, title: "2. Lista de bloqueio", sub: "9 categorias travadas" },
+              { x: 372, title: "3. Apps permitidos", sub: "Seleção explícita" },
+              { x: 552, title: "4. Consentimento", sub: "Prazo + escopo SHA" },
+              { x: 732, title: "5. Armazenamento local", sub: "Metadados no dispositivo" },
             ].map((node, idx) => (
               <g key={node.title}>
                 <rect

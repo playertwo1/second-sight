@@ -92,7 +92,7 @@ export function NewSessionPage({
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="font-mono-tabular text-[11px] uppercase tracking-widest" style={{ color: "var(--text-3)" }}>
-            Tela 03 · Consentimento explícito
+            Consentimento explícito
           </p>
           <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
             Nova sessão de metadados
@@ -135,7 +135,7 @@ export function NewSessionPage({
                 Aplicativos permitidos ({selectedApps.length})
               </h2>
               <p className="text-xs" style={{ color: "var(--text-2)" }}>
-                Carregados do catálogo positivo <span className="font-mono-tabular">KnownSafe</span> em Rust.
+                Aplicativos autorizados para coleta de metadados.
               </p>
             </div>
             <input
@@ -360,7 +360,7 @@ export function NewSessionPage({
               Categorias com bloqueio rígido
             </h2>
             <p className="text-xs" style={{ color: "var(--text-2)" }}>
-              Travadas no núcleo Rust. Não podem ser habilitadas pela interface.
+              Bloqueadas por padrão de privacidade. Não podem ser ativadas pela interface.
             </p>
           </div>
           <span

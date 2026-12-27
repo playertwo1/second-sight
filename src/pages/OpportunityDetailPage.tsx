@@ -1,4 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  formatOpportunityStatusLabel,
+  formatVerdictLabel,
+} from "../components/format";
+import { useModalFocusTrap } from "../components/useModalFocusTrap";
 import type {
   FeedbackVerdict,
   OpportunityDto,
@@ -12,7 +17,11 @@ interface OpportunityDetailPageProps {
   trials: TrialRecordDto[];
   trialSummary: TrialSummaryDto | null;
   busyAction: boolean;
-  onReview: (opportunityId: string, verdict: FeedbackVerdict, safeNote?: string) => Promise<void>;
+  onReview: (
+    opportunityId: string,
+    verdict: FeedbackVerdict,
+    safeNote?: string,
+  ) => Promise<boolean | void>;
   onRecordTrial: (args: {
     taskId: string;
     opportunityId: string;
@@ -46,6 +55,15 @@ export function OpportunityDetailPage({
   const [weeklyFrequency, setWeeklyFrequency] = useState("");
   const [safeNote, setSafeNote] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const discardModalRef = useRef<HTMLDivElement | null>(null);
+
+  useModalFocusTrap({
+    open: confirmDiscardOpen,
+    containerRef: discardModalRef,
+    onClose: () => setConfirmDiscardOpen(false),
+    closeDisabled: busyAction,
+  });
 
   const parsedFreq =
     weeklyFrequency.trim() !== "" && Number(weeklyFrequency) > 0
@@ -101,6 +119,21 @@ export function OpportunityDetailPage({
     });
   };
 
+  const handleReviewAction = async (verdict: FeedbackVerdict) => {
+    const ok = await onReview(opportunity.id, verdict, safeNote || undefined);
+    if (ok !== false) {
+      setSafeNote("");
+    }
+  };
+
+  const handleConfirmDiscard = async () => {
+    const ok = await onReview(opportunity.id, "dismiss", safeNote || undefined);
+    if (ok !== false) {
+      setSafeNote("");
+      setConfirmDiscardOpen(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -112,7 +145,7 @@ export function OpportunityDetailPage({
             Revisão de oportunidade
           </h1>
           <p className="mt-1 text-sm" style={{ color: "var(--text-2)" }}>
-            {opportunity.rule_key}@{opportunity.rule_version} — {opportunity.hypothesis}
+            {opportunity.hypothesis}
           </p>
         </div>
         <button
@@ -351,7 +384,7 @@ export function OpportunityDetailPage({
           <button
             type="button"
             disabled={busyAction}
-            onClick={() => void onReview(opportunity.id, "useful", safeNote || undefined)}
+            onClick={() => void handleReviewAction("useful")}
             className="btn-primary rounded-lg px-4 py-2 text-xs"
           >
             Útil · salvar
@@ -359,7 +392,7 @@ export function OpportunityDetailPage({
           <button
             type="button"
             disabled={busyAction}
-            onClick={() => void onReview(opportunity.id, "not_applicable", safeNote || undefined)}
+            onClick={() => void handleReviewAction("not_applicable")}
             className="btn-secondary rounded-lg px-4 py-2 text-xs"
           >
             Não se aplica
@@ -367,7 +400,7 @@ export function OpportunityDetailPage({
           <button
             type="button"
             disabled={busyAction}
-            onClick={() => void onReview(opportunity.id, "dismiss", safeNote || undefined)}
+            onClick={() => setConfirmDiscardOpen(true)}
             className="btn-danger-outline rounded-lg px-4 py-2 text-xs"
           >
             Descartar
@@ -376,10 +409,71 @@ export function OpportunityDetailPage({
 
         {opportunity.review_verdict && (
           <p className="mt-3 text-xs" data-testid="review-verdict-status" style={{ color: "var(--ok)" }}>
-            Veredito salvo: {opportunity.review_verdict} · status atual: {opportunity.status}
+            Veredito salvo: {formatVerdictLabel(opportunity.review_verdict)} · status atual:{" "}
+            {formatOpportunityStatusLabel(opportunity.status)}
           </p>
         )}
       </section>
+
+      {confirmDiscardOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="discard-opportunity-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !busyAction) {
+              setConfirmDiscardOpen(false);
+            }
+          }}
+        >
+          <div
+            ref={discardModalRef}
+            tabIndex={-1}
+            className="mica-elevated w-full max-w-lg rounded-2xl p-6"
+          >
+            <h3
+              id="discard-opportunity-dialog-title"
+              className="font-display text-lg font-semibold"
+              style={{ color: "var(--text-1)" }}
+            >
+              Confirmar descarte da oportunidade
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--text-2)" }}>
+              Esta ação marcará a oportunidade abaixo como descartada. Os intervalos e evidências
+              brutas observadas permanecem intactos:
+            </p>
+            <p
+              className="mt-2 rounded-lg px-3 py-2 text-xs font-medium"
+              style={{
+                backgroundColor: "var(--bg-root)",
+                border: "1px solid var(--border-strong)",
+                color: "var(--text-1)",
+              }}
+            >
+              {opportunity.hypothesis}
+            </p>
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => setConfirmDiscardOpen(false)}
+                className="btn-secondary rounded-lg px-4 py-2 text-xs"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleConfirmDiscard()}
+                className="btn-danger-outline rounded-lg px-4 py-2 text-xs font-semibold"
+              >
+                Confirmar descarte
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   formatCountdown,
   formatDurationMs,
@@ -8,6 +8,7 @@ import {
 } from "../components/format";
 import { SessionSwitcher } from "../components/SessionSwitcher";
 import { StatusBadge } from "../components/StatusBadge";
+import { coalesceTimelineBlocks, MAX_TIMELINE_BLOCKS } from "../components/timeline";
 import type {
   DashboardSummaryDto,
   IntervalDto,
@@ -36,7 +37,97 @@ interface DashboardPageProps {
 
 const APP_COLORS = ["#6C8CFF", "#38C985", "#9B8CFF", "#E5A93B", "#56B6C2", "#9298A6"];
 
-export function DashboardPage({
+const DashboardMiniTimeline = memo(function DashboardMiniTimeline({
+  intervals,
+  onNavigate,
+}: {
+  intervals: IntervalDto[];
+  onNavigate: (screen: ScreenId) => void;
+}) {
+  const { totalIntervalSpan, blocks } = useMemo(() => {
+    if (intervals.length === 0) {
+      return { totalIntervalSpan: 1, blocks: [] };
+    }
+    const min = intervals[0].start_ms;
+    const max = intervals[intervals.length - 1].end_ms;
+    return {
+      totalIntervalSpan: Math.max(1, max - min),
+      blocks: coalesceTimelineBlocks(intervals, min, max, MAX_TIMELINE_BLOCKS),
+    };
+  }, [intervals]);
+
+  return (
+    <section className="mica-panel flex flex-col justify-between rounded-2xl p-5 lg:col-span-6" aria-label="Mini linha do tempo">
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-sm font-semibold" style={{ color: "var(--text-1)" }}>
+              Mini-timeline de intervalos
+            </h2>
+            <p className="text-xs" style={{ color: "var(--text-2)" }}>
+              Lacunas hachuradas representam períodos bloqueados sem identificação.
+            </p>
+          </div>
+          <button type="button" onClick={() => onNavigate("activity")} className="btn-secondary rounded-lg px-2.5 py-1 text-xs">
+            Ver atividade
+          </button>
+        </div>
+        <div className="mt-5 flex h-10 w-full overflow-hidden rounded-lg" style={{ border: "1px solid var(--border)" }}>
+          {blocks.map((block) => {
+            const widthPct = (block.duration_ms / totalIntervalSpan) * 100;
+            const isUnobserved = block.state === "unobserved";
+            const isIdle = block.state === "idle";
+            const blockLabel = isUnobserved
+              ? "Intervalo não observado"
+              : isIdle
+                ? block.app_label
+                  ? `${block.app_label} (Ocioso)`
+                  : "Ocioso"
+                : block.app_label ?? "Ativo";
+            const titleSuffix = block.count > 1 ? ` (${block.count} intervalos)` : "";
+            return (
+              <div
+                key={block.id}
+                data-testid="dashboard-mini-timeline-block"
+                data-state={block.state}
+                title={`${blockLabel} · ${formatDurationMs(block.duration_ms)}${titleSuffix}`}
+                className={isUnobserved ? "unobserved-hatch h-full" : "h-full"}
+                style={{
+                  width: `${widthPct}%`,
+                  backgroundColor: isUnobserved
+                    ? undefined
+                    : isIdle
+                      ? "rgba(229, 169, 59, 0.58)"
+                      : "rgba(108, 140, 255, 0.52)",
+                  borderRight: "1px solid rgba(10, 11, 13, 0.7)",
+                }}
+              />
+            );
+          })}
+        </div>
+        <div className="mt-3 flex flex-wrap gap-4 text-[11px]" style={{ color: "var(--text-2)" }}>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: "rgba(108, 140, 255, 0.52)" }} />
+            Ativo (app permitido)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: "rgba(229, 169, 59, 0.58)", border: "1px solid rgba(229, 169, 59, 0.75)" }} />
+            Ocioso
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="unobserved-hatch h-2.5 w-2.5 rounded-sm" />
+            Intervalo não observado
+          </span>
+        </div>
+      </div>
+      <p className="mt-4 text-[11px]" style={{ color: "var(--text-3)" }}>
+        Trocas de aplicativo não são perda por si só. Nenhum título de janela, URL ou caminho foi coletado.
+      </p>
+    </section>
+  );
+});
+
+export const DashboardPage = memo(function DashboardPage({
   snapshot,
   trayStatus,
   backendUnavailable = false,
@@ -105,17 +196,12 @@ export function DashboardPage({
     });
   }, [summary.app_breakdown]);
 
-  const totalIntervalSpan = useMemo(() => {
-    if (intervals.length === 0) return 1;
-    return Math.max(1, intervals[intervals.length - 1].end_ms - intervals[0].start_ms);
-  }, [intervals]);
-
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="font-mono-tabular text-[11px] uppercase tracking-widest" style={{ color: "var(--text-3)" }}>
-            Tela 02 · Visão geral
+            Visão geral
           </p>
           <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
             Ritmo da sessão
@@ -378,73 +464,9 @@ export function DashboardPage({
             </div>
           </section>
 
-          <section className="mica-panel flex flex-col justify-between rounded-2xl p-5 lg:col-span-6" aria-label="Mini linha do tempo">
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-sm font-semibold" style={{ color: "var(--text-1)" }}>
-                    Mini-timeline de intervalos
-                  </h2>
-                  <p className="text-xs" style={{ color: "var(--text-2)" }}>
-                    Lacunas hachuradas representam períodos bloqueados sem identificação.
-                  </p>
-                </div>
-                <button type="button" onClick={() => onNavigate("activity")} className="btn-secondary rounded-lg px-2.5 py-1 text-xs">
-                  Ver atividade
-                </button>
-              </div>
-              <div className="mt-5 flex h-10 w-full overflow-hidden rounded-lg" style={{ border: "1px solid var(--border)" }}>
-                {intervals.map((interval) => {
-                  const widthPct = (interval.duration_ms / totalIntervalSpan) * 100;
-                  const isUnobserved = interval.state === "unobserved";
-                  const isIdle = interval.state === "idle";
-                  const blockLabel = isUnobserved
-                    ? "Intervalo não observado"
-                    : isIdle
-                      ? interval.app_label
-                        ? `${interval.app_label} (Ocioso)`
-                        : "Ocioso"
-                      : interval.app_label ?? "Ativo";
-                  return (
-                    <div
-                      key={interval.id}
-                      data-state={interval.state}
-                      title={`${blockLabel} · ${formatDurationMs(interval.duration_ms)}`}
-                      className={isUnobserved ? "unobserved-hatch h-full" : "h-full"}
-                      style={{
-                        width: `${widthPct}%`,
-                        backgroundColor: isUnobserved
-                          ? undefined
-                          : isIdle
-                            ? "rgba(229, 169, 59, 0.58)"
-                            : "rgba(108, 140, 255, 0.52)",
-                        borderRight: "1px solid rgba(10, 11, 13, 0.7)",
-                      }}
-                    />
-                  );
-                })}
-              </div>
-              <div className="mt-3 flex flex-wrap gap-4 text-[11px]" style={{ color: "var(--text-2)" }}>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: "rgba(108, 140, 255, 0.52)" }} />
-                  Ativo (app permitido)
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: "rgba(229, 169, 59, 0.58)", border: "1px solid rgba(229, 169, 59, 0.75)" }} />
-                  Ocioso
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="unobserved-hatch h-2.5 w-2.5 rounded-sm" />
-                  Intervalo não observado
-                </span>
-              </div>
-            </div>
-            <p className="mt-4 text-[11px]" style={{ color: "var(--text-3)" }}>
-              Trocas de aplicativo não são perda por si só. Nenhum título de janela, URL ou caminho foi coletado.
-            </p>
-          </section>
+          <DashboardMiniTimeline intervals={intervals} onNavigate={onNavigate} />
         </div>
       )}
     </div>
   );
-}
+});
