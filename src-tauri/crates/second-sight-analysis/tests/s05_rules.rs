@@ -774,3 +774,374 @@ fn blq3_not_applicable_also_triggers_cooldown_and_duplicate_review_does_not_doub
     let res4 = engine.evaluate_with_keys(s4, 1, &ivs4).expect("eval s4");
     assert!(res4.iter().any(|(k, _)| k.rule_key == R01_RULE_KEY));
 }
+
+#[test]
+fn r01_and_r02_multi_thousand_interval_equivalence_and_ordering() {
+    use std::collections::BTreeMap;
+
+    use second_sight_analysis::{R01Match, R02Match, UnorderedAppPair};
+
+    fn naive_r01(
+        session_id: Uuid,
+        intervals: &[ActivityInterval],
+        config: R01Config,
+    ) -> Vec<R01Match> {
+        let mut session_intervals: Vec<&ActivityInterval> = intervals
+            .iter()
+            .filter(|iv| iv.session_id == session_id && iv.end_ms > iv.start_ms)
+            .collect();
+        session_intervals.sort_by_key(|iv| (iv.start_ms, iv.end_ms));
+
+        let session_observed_ms = intervals
+            .iter()
+            .filter(|iv| iv.session_id == session_id && iv.state == ActivityState::Active)
+            .filter(|iv| iv.app_id.is_some() && iv.end_ms > iv.start_ms)
+            .map(|iv| iv.end_ms.saturating_sub(iv.start_ms))
+            .fold(0u64, u64::saturating_add);
+        if session_observed_ms < config.min_observed_ms {
+            return Vec::new();
+        }
+
+        let mut runs: Vec<Vec<&ActivityInterval>> = Vec::new();
+        let mut current_run: Vec<&ActivityInterval> = Vec::new();
+        for iv in session_intervals {
+            let is_valid = iv.state == ActivityState::Active && iv.app_id.is_some();
+            if !is_valid {
+                if !current_run.is_empty() {
+                    runs.push(std::mem::take(&mut current_run));
+                }
+                continue;
+            }
+            if let Some(prev) = current_run.last() {
+                if prev.end_ms != iv.start_ms {
+                    runs.push(std::mem::take(&mut current_run));
+                }
+            }
+            current_run.push(iv);
+        }
+        if !current_run.is_empty() {
+            runs.push(current_run);
+        }
+
+        let mut best_by_pair: BTreeMap<UnorderedAppPair, R01Match> = BTreeMap::new();
+        for run in runs {
+            if run.len() < 2 {
+                continue;
+            }
+            let mut by_pair: BTreeMap<UnorderedAppPair, Vec<(u64, Uuid, Uuid)>> = BTreeMap::new();
+            for pair_window in run.windows(2) {
+                let (prev, next) = (pair_window[0], pair_window[1]);
+                if prev.end_ms != next.start_ms {
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (prev.app_id, next.app_id) {
+                    if let Some(pair) = UnorderedAppPair::new(a, b) {
+                        by_pair
+                            .entry(pair)
+                            .or_default()
+                            .push((next.start_ms, prev.id, next.id));
+                    }
+                }
+            }
+
+            let run_start_ms = run.first().map_or(0, |iv| iv.start_ms);
+            let run_end_ms = run.last().map_or(0, |iv| iv.end_ms);
+            for (pair, transitions) in by_pair {
+                if transitions.len() < config.min_transitions {
+                    continue;
+                }
+                let mut left = 0usize;
+                for right in 0..transitions.len() {
+                    while left < right
+                        && transitions[right].0.saturating_sub(transitions[left].0)
+                            > config.window_ms
+                    {
+                        left += 1;
+                    }
+                    let count = right - left + 1;
+                    if count < config.min_transitions {
+                        continue;
+                    }
+                    let window_start_ms = transitions[left].0;
+                    let window_end_ms = transitions[right].0;
+                    let mut interval_ids = Vec::new();
+                    for &(_, from_id, to_id) in &transitions[left..=right] {
+                        if !interval_ids.contains(&from_id) {
+                            interval_ids.push(from_id);
+                        }
+                        if !interval_ids.contains(&to_id) {
+                            interval_ids.push(to_id);
+                        }
+                    }
+                    let observed_ms = run
+                        .iter()
+                        .filter(|iv| iv.end_ms > window_start_ms && iv.start_ms < window_end_ms)
+                        .map(|iv| {
+                            iv.end_ms
+                                .min(window_end_ms)
+                                .saturating_sub(iv.start_ms.max(window_start_ms))
+                        })
+                        .fold(0u64, u64::saturating_add);
+                    let effective_obs = observed_ms.max(
+                        run_end_ms
+                            .saturating_sub(run_start_ms)
+                            .min(config.window_ms),
+                    );
+                    let coverage_bps = ((effective_obs.saturating_mul(10_000))
+                        / config.window_ms.max(1))
+                    .min(10_000) as u16;
+                    let candidate = R01Match {
+                        session_id,
+                        pair,
+                        count: count as u64,
+                        window_start_ms,
+                        window_end_ms,
+                        window_ms: config.window_ms,
+                        observed_ms,
+                        coverage_bps,
+                        interval_ids,
+                    };
+                    let replace = match best_by_pair.get(&pair) {
+                        None => true,
+                        Some(existing) => {
+                            candidate.count > existing.count
+                                || (candidate.count == existing.count
+                                    && candidate.coverage_bps > existing.coverage_bps)
+                                || (candidate.count == existing.count
+                                    && candidate.coverage_bps == existing.coverage_bps
+                                    && candidate.window_start_ms < existing.window_start_ms)
+                        }
+                    };
+                    if replace {
+                        best_by_pair.insert(pair, candidate);
+                    }
+                }
+            }
+        }
+        let mut matches: Vec<R01Match> = best_by_pair.into_values().collect();
+        matches.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| b.coverage_bps.cmp(&a.coverage_bps))
+                .then_with(|| a.window_start_ms.cmp(&b.window_start_ms))
+                .then_with(|| a.pair.cmp(&b.pair))
+        });
+        matches
+    }
+
+    fn naive_r02(
+        session_id: Uuid,
+        intervals: &[ActivityInterval],
+        config: R02Config,
+    ) -> Vec<R02Match> {
+        let mut session_intervals: Vec<&ActivityInterval> = intervals
+            .iter()
+            .filter(|iv| iv.session_id == session_id && iv.end_ms > iv.start_ms)
+            .collect();
+        session_intervals.sort_by_key(|iv| (iv.start_ms, iv.end_ms));
+
+        let session_observed_ms = intervals
+            .iter()
+            .filter(|iv| iv.session_id == session_id && iv.state == ActivityState::Active)
+            .filter(|iv| iv.app_id.is_some() && iv.end_ms > iv.start_ms)
+            .map(|iv| iv.end_ms.saturating_sub(iv.start_ms))
+            .fold(0u64, u64::saturating_add);
+        if session_observed_ms < config.min_observed_ms {
+            return Vec::new();
+        }
+
+        let mut runs: Vec<Vec<&ActivityInterval>> = Vec::new();
+        let mut current_run: Vec<&ActivityInterval> = Vec::new();
+        for iv in session_intervals {
+            let is_valid = iv.state == ActivityState::Active && iv.app_id.is_some();
+            if !is_valid {
+                if !current_run.is_empty() {
+                    runs.push(std::mem::take(&mut current_run));
+                }
+                continue;
+            }
+            if let Some(prev) = current_run.last() {
+                if prev.end_ms != iv.start_ms {
+                    runs.push(std::mem::take(&mut current_run));
+                }
+            }
+            current_run.push(iv);
+        }
+        if !current_run.is_empty() {
+            runs.push(current_run);
+        }
+
+        let mut best_by_app: BTreeMap<OpaqueAppId, R02Match> = BTreeMap::new();
+        type ShortReturnTuple = (u64, u64, u64, [Uuid; 3]);
+        for run in runs {
+            if run.len() < 3 {
+                continue;
+            }
+            let mut returns_by_app: BTreeMap<OpaqueAppId, Vec<ShortReturnTuple>> = BTreeMap::new();
+            for triple in run.windows(3) {
+                let (first, mid, back) = (triple[0], triple[1], triple[2]);
+                if first.end_ms != mid.start_ms || mid.end_ms != back.start_ms {
+                    continue;
+                }
+                if let (Some(a1), Some(b), Some(a2)) = (first.app_id, mid.app_id, back.app_id) {
+                    let away = mid.end_ms.saturating_sub(mid.start_ms);
+                    if a1 == a2 && a1 != b && away < config.short_return_max_ms {
+                        returns_by_app.entry(a1).or_default().push((
+                            mid.start_ms,
+                            back.end_ms,
+                            away,
+                            [first.id, mid.id, back.id],
+                        ));
+                    }
+                }
+            }
+
+            for (app_id, events) in returns_by_app {
+                if events.len() < config.min_returns {
+                    continue;
+                }
+                let mut left = 0usize;
+                for right in 0..events.len() {
+                    while left < right
+                        && events[right].0.saturating_sub(events[left].0) > config.window_ms
+                    {
+                        left += 1;
+                    }
+                    let count = right - left + 1;
+                    if count < config.min_returns {
+                        continue;
+                    }
+                    let window_start_ms = events[left].0;
+                    let window_end_ms = events[right].1;
+                    let mut interval_ids = Vec::new();
+                    let mut total_away_ms = 0u64;
+                    for ev in &events[left..=right] {
+                        total_away_ms = total_away_ms.saturating_add(ev.2);
+                        for id in ev.3 {
+                            if !interval_ids.contains(&id) {
+                                interval_ids.push(id);
+                            }
+                        }
+                    }
+                    let observed_ms = run
+                        .iter()
+                        .filter(|iv| iv.end_ms > window_start_ms && iv.start_ms < window_end_ms)
+                        .map(|iv| {
+                            iv.end_ms
+                                .min(window_end_ms)
+                                .saturating_sub(iv.start_ms.max(window_start_ms))
+                        })
+                        .fold(0u64, u64::saturating_add)
+                        .max(total_away_ms);
+                    let coverage_bps = ((observed_ms.saturating_mul(10_000))
+                        / config.window_ms.max(1))
+                    .min(10_000) as u16;
+                    let candidate = R02Match {
+                        session_id,
+                        app_id,
+                        count: count as u64,
+                        window_start_ms,
+                        window_end_ms,
+                        window_ms: config.window_ms,
+                        observed_ms,
+                        coverage_bps,
+                        interval_ids,
+                    };
+                    let replace = match best_by_app.get(&app_id) {
+                        None => true,
+                        Some(existing) => {
+                            candidate.count > existing.count
+                                || (candidate.count == existing.count
+                                    && candidate.coverage_bps > existing.coverage_bps)
+                                || (candidate.count == existing.count
+                                    && candidate.coverage_bps == existing.coverage_bps
+                                    && candidate.window_start_ms < existing.window_start_ms)
+                        }
+                    };
+                    if replace {
+                        best_by_app.insert(app_id, candidate);
+                    }
+                }
+            }
+        }
+        let mut matches: Vec<R02Match> = best_by_app.into_values().collect();
+        matches.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| b.coverage_bps.cmp(&a.coverage_bps))
+                .then_with(|| a.window_start_ms.cmp(&b.window_start_ms))
+                .then_with(|| a.app_id.cmp(&b.app_id))
+        });
+        matches
+    }
+
+    let sid = Uuid::new_v4();
+    let apps = [
+        app_id("code"),
+        app_id("explorer"),
+        app_id("notepad"),
+        app_id("calc"),
+    ];
+
+    // 3,000 intervalos com múltiplas corridas, lacunas, Idle e durações variadas (< 30s e >= 30s).
+    let mut intervals = Vec::with_capacity(3_000);
+    let mut t = 0u64;
+    for i in 0..3_000usize {
+        if i > 0 && i % 1_000 == 0 {
+            intervals.push(idle_iv(sid, t, t + 15_000));
+            t += 15_000;
+            continue;
+        }
+        let pair_group = (i / 250) % 2;
+        let app = if pair_group == 0 {
+            apps[i % 2]
+        } else {
+            apps[2 + (i % 2)]
+        };
+        let dur = match i % 5 {
+            0 => 5_000,
+            1 => 12_000,
+            2 => 25_000,
+            3 => 35_000,
+            _ => 8_000,
+        };
+        intervals.push(active_iv(sid, app, t, t + dur));
+        t += dur;
+    }
+
+    let r01_cfg = R01Config::default();
+    let r02_cfg = R02Config::default();
+
+    let got_r01 = evaluate_r01(sid, &intervals, r01_cfg);
+    let expected_r01 = naive_r01(sid, &intervals, r01_cfg);
+    assert!(!got_r01.is_empty());
+    assert_eq!(got_r01, expected_r01);
+
+    let got_r02 = evaluate_r02(sid, &intervals, r02_cfg);
+    let expected_r02 = naive_r02(sid, &intervals, r02_cfg);
+    assert!(!got_r02.is_empty());
+    assert_eq!(got_r02, expected_r02);
+
+    // Verifica também janela de largura zero (`min_transitions: 1`) e retorno único (`min_returns: 1`).
+    let single_r01_cfg = R01Config {
+        min_transitions: 1,
+        window_ms: 1_000,
+        min_observed_ms: 0,
+    };
+    let small = &intervals[..50];
+    assert_eq!(
+        evaluate_r01(sid, small, single_r01_cfg),
+        naive_r01(sid, small, single_r01_cfg)
+    );
+
+    let single_r02_cfg = R02Config {
+        min_returns: 1,
+        short_return_max_ms: R02_SHORT_RETURN_MAX_MS,
+        min_observed_ms: 0,
+        window_ms: 1_000,
+    };
+    assert_eq!(
+        evaluate_r02(sid, small, single_r02_cfg),
+        naive_r02(sid, small, single_r02_cfg)
+    );
+}

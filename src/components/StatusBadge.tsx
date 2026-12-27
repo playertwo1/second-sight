@@ -4,11 +4,18 @@ import type { SessionState } from "../ipc/types";
 interface StatusBadgeProps {
   state: SessionState;
   unknown?: boolean;
+  loading?: boolean;
   compact?: boolean;
   testId?: string;
 }
 
-export function StatusBadge({ state, unknown = false, compact = false, testId }: StatusBadgeProps) {
+export function StatusBadge({
+  state,
+  unknown = false,
+  loading = false,
+  compact = false,
+  testId,
+}: StatusBadgeProps) {
   const meta = unknown
     ? {
         label: "Estado desconhecido — Backend indisponível",
@@ -17,7 +24,15 @@ export function StatusBadge({ state, unknown = false, compact = false, testId }:
         bgColor: "var(--danger-soft)",
         textColor: "var(--danger)",
       }
-    : sessionStateMeta(state);
+    : loading
+      ? {
+          label: "Carregando estado local…",
+          shortLabel: "Carregando…",
+          dotColor: "var(--accent)",
+          bgColor: "var(--accent-soft)",
+          textColor: "var(--text-2)",
+        }
+      : sessionStateMeta(state);
   return (
     <span
       data-testid={testId}
@@ -30,7 +45,7 @@ export function StatusBadge({ state, unknown = false, compact = false, testId }:
     >
       <span
         aria-hidden="true"
-        className="h-2 w-2 rounded-full"
+        className={loading && !unknown ? "h-2 w-2 animate-pulse rounded-full" : "h-2 w-2 rounded-full"}
         style={{ backgroundColor: meta.dotColor }}
       />
       <span>{compact ? meta.shortLabel : meta.label}</span>

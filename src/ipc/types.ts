@@ -243,6 +243,7 @@ export interface IntegrationsLockedDto {
 
 export interface SettingsDto {
   cpu_limit_pct: number;
+  idle_threshold_secs: number;
   pause_on_battery_saver: boolean;
   silent_alerts: boolean;
   reduced_motion: boolean;
@@ -253,6 +254,7 @@ export interface SettingsDto {
 
 export interface SettingsUpdateDto {
   cpu_limit_pct?: number;
+  idle_threshold_secs?: number;
   pause_on_battery_saver?: boolean;
   silent_alerts?: boolean;
   reduced_motion?: boolean;

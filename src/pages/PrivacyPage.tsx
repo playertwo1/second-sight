@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { parseIpcError } from "../components/format";
+import { handleRovingKeyDown } from "../components/rovingFocus";
+import { useModalFocusTrap } from "../components/useModalFocusTrap";
 import {
   privacyBackupLocal,
   privacyDeleteData,
@@ -7,6 +9,13 @@ import {
   privacyRestoreLocal,
   privacySetRetention,
 } from "../ipc/client";
+import {
+  fallbackDocumentsFilePath,
+  isNativeFileDialogAvailable,
+  pickOpenFile,
+  pickSaveFile,
+  resolveDefaultDocumentsFile,
+} from "../ipc/fileDialog";
 import type {
   DeleteScopeDto,
   PrivacyOverviewDto,
@@ -33,6 +42,9 @@ const RETENTION_OPTIONS: Array<{ value: RetentionPolicy; label: string; hint: st
   },
 ];
 
+const BACKUP_DEFAULT_FILENAME = "second_sight_backup.db";
+const BACKUP_FILE_FILTERS = [{ name: "Backup SQLite", extensions: ["db", "sqlite", "bak"] }];
+
 type DeleteMode = "session" | "older_than_days" | "all_data";
 
 function formatStoredSessionLabel(session: StoredSessionSummaryDto): string {
@@ -53,7 +65,10 @@ export function PrivacyPage({
   const [loading, setLoading] = useState(true);
   const [localBusy, setLocalBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const [backupPath, setBackupPath] = useState("C:\\Temp\\second_sight_backup.db");
+  const [backupPath, setBackupPath] = useState(() =>
+    fallbackDocumentsFilePath(BACKUP_DEFAULT_FILENAME),
+  );
+  const userEditedBackupPathRef = useRef(false);
 
   // Modal de exclusão em cascata (AC17).
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -64,6 +79,10 @@ export function PrivacyPage({
   // Modal de confirmação explícita para restauração de backup local (P2).
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreConfirmed, setRestoreConfirmed] = useState(false);
+
+  const retentionRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const restoreModalRef = useRef<HTMLDivElement>(null);
+  const deleteModalRef = useRef<HTMLDivElement>(null);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -95,6 +114,63 @@ export function PrivacyPage({
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    void resolveDefaultDocumentsFile(BACKUP_DEFAULT_FILENAME).then((resolved) => {
+      if (!active || userEditedBackupPathRef.current) return;
+      setBackupPath(resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handlePickBackupSavePath = async () => {
+    if (!isNativeFileDialogAvailable()) {
+      setFeedback({
+        kind: "ok",
+        text: "Seletor nativo disponível no aplicativo desktop Tauri; no modo preview, edite o caminho diretamente.",
+      });
+      return;
+    }
+    try {
+      const selected = await pickSaveFile({
+        title: "Escolher arquivo de backup local",
+        defaultPath: backupPath.trim() || undefined,
+        filters: BACKUP_FILE_FILTERS,
+      });
+      if (selected) {
+        userEditedBackupPathRef.current = true;
+        setBackupPath(selected);
+      }
+    } catch (err) {
+      setFeedback({ kind: "error", text: parseIpcError(err) });
+    }
+  };
+
+  const handlePickRestoreOpenPath = async () => {
+    if (!isNativeFileDialogAvailable()) {
+      setFeedback({
+        kind: "ok",
+        text: "Seletor nativo disponível no aplicativo desktop Tauri; no modo preview, edite o caminho diretamente.",
+      });
+      return;
+    }
+    try {
+      const selected = await pickOpenFile({
+        title: "Selecionar arquivo de backup para restaurar",
+        defaultPath: backupPath.trim() || undefined,
+        filters: BACKUP_FILE_FILTERS,
+      });
+      if (selected) {
+        userEditedBackupPathRef.current = true;
+        setBackupPath(selected);
+      }
+    } catch (err) {
+      setFeedback({ kind: "error", text: parseIpcError(err) });
+    }
+  };
 
   const canRevoke =
     snapshot.state === "ACTIVE_METADATA" ||
@@ -194,6 +270,23 @@ export function PrivacyPage({
   };
 
   const busy = busyAction || localBusy;
+
+  useModalFocusTrap({
+    open: restoreOpen,
+    containerRef: restoreModalRef,
+    onClose: () => {
+      setRestoreOpen(false);
+      setRestoreConfirmed(false);
+    },
+    closeDisabled: busy,
+  });
+
+  useModalFocusTrap({
+    open: deleteOpen,
+    containerRef: deleteModalRef,
+    onClose: () => setDeleteOpen(false),
+    closeDisabled: busy,
+  });
 
   return (
     <div className="space-y-6">
@@ -305,22 +398,36 @@ export function PrivacyPage({
           aria-label="Selecionar período de retenção"
           className="mt-4 grid gap-2 sm:grid-cols-4"
         >
-          {RETENTION_OPTIONS.map((opt) => {
+          {RETENTION_OPTIONS.map((opt, idx) => {
             const active = (overview?.retention_policy ?? "days30") === opt.value;
             return (
               <button
                 key={opt.value}
+                ref={(el) => {
+                  retentionRadioRefs.current[idx] = el;
+                }}
                 type="button"
                 role="radio"
                 aria-checked={active}
+                tabIndex={active ? 0 : -1}
                 disabled={busy}
                 onClick={() => void handleRetentionChange(opt.value)}
+                onKeyDown={(e) =>
+                  handleRovingKeyDown(e, {
+                    items: RETENTION_OPTIONS,
+                    currentIndex: idx,
+                    orientation: "both",
+                    isDisabled: () => busy,
+                    onSelect: (nextOpt) => void handleRetentionChange(nextOpt.value),
+                    itemRefs: retentionRadioRefs,
+                  })
+                }
                 className="rounded-xl px-3.5 py-3 text-left transition-colors"
                 style={{
                   backgroundColor: active ? "var(--accent-soft)" : "var(--bg-surface-2)",
                   border: active
-                    ? "1px solid rgba(108, 140, 255, 0.5)"
-                    : "1px solid var(--border)",
+                    ? "1px solid var(--accent)"
+                    : "1px solid var(--border-control)",
                   color: active ? "var(--text-1)" : "var(--text-2)",
                 }}
               >
@@ -346,20 +453,42 @@ export function PrivacyPage({
             são recusados.
           </p>
 
-          <label className="mt-4 block text-xs font-medium" style={{ color: "var(--text-2)" }}>
-            Caminho local do arquivo
-            <input
-              type="text"
-              value={backupPath}
-              onChange={(e) => setBackupPath(e.target.value)}
-              className="font-mono-tabular mt-1.5 w-full rounded-lg px-3 py-2 text-xs outline-none"
-              style={{
-                backgroundColor: "var(--bg-root)",
-                border: "1px solid var(--border-strong)",
-                color: "var(--text-1)",
-              }}
-            />
-          </label>
+          <div className="mt-4">
+            <label
+              htmlFor="backup-path-input"
+              className="block text-xs font-medium"
+              style={{ color: "var(--text-2)" }}
+            >
+              Caminho local do arquivo
+            </label>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 sm:flex-nowrap">
+              <input
+                id="backup-path-input"
+                type="text"
+                value={backupPath}
+                onChange={(e) => {
+                  userEditedBackupPathRef.current = true;
+                  setBackupPath(e.target.value);
+                }}
+                data-testid="backup-path-input"
+                className="font-mono-tabular min-w-0 flex-1 rounded-lg px-3 py-2 text-xs"
+                style={{
+                  backgroundColor: "var(--bg-root)",
+                  border: "1px solid var(--border-control)",
+                  color: "var(--text-1)",
+                }}
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handlePickBackupSavePath()}
+                data-testid="backup-pick-file-btn"
+                className="btn-secondary shrink-0 rounded-lg px-3 py-2 text-xs"
+              >
+                Escolher arquivo…
+              </button>
+            </div>
+          </div>
 
           <div className="mt-4 flex flex-wrap gap-2.5">
             <button
@@ -462,24 +591,46 @@ export function PrivacyPage({
           aria-modal="true"
           aria-label="Confirmar restauração de backup local"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !busy) {
+              setRestoreOpen(false);
+              setRestoreConfirmed(false);
+            }
+          }}
         >
-          <div className="mica-elevated w-full max-w-lg rounded-2xl p-6">
+          <div
+            ref={restoreModalRef}
+            tabIndex={-1}
+            className="mica-elevated w-full max-w-lg rounded-2xl p-6"
+          >
             <h3 className="font-display text-lg font-semibold" style={{ color: "var(--text-1)" }}>
               Confirmar restauração de backup local
             </h3>
             <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--text-2)" }}>
               O arquivo abaixo será validado localmente antes de substituir os dados atuais:
             </p>
-            <p
-              className="font-mono-tabular mt-2 break-all rounded-lg px-3 py-2 text-[11.5px]"
-              style={{
-                backgroundColor: "var(--bg-root)",
-                border: "1px solid var(--border-strong)",
-                color: "var(--text-1)",
-              }}
-            >
-              {backupPath}
-            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2 sm:flex-nowrap">
+              <p
+                data-testid="restore-selected-path"
+                className="font-mono-tabular min-w-0 flex-1 break-all rounded-lg px-3 py-2 text-[11.5px]"
+                style={{
+                  backgroundColor: "var(--bg-root)",
+                  border: "1px solid var(--border-strong)",
+                  color: "var(--text-1)",
+                }}
+              >
+                {backupPath}
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handlePickRestoreOpenPath()}
+                data-testid="restore-pick-file-btn"
+                className="btn-secondary shrink-0 rounded-lg px-3 py-2 text-xs"
+              >
+                Escolher arquivo…
+              </button>
+            </div>
 
             <label
               className="mt-4 flex cursor-pointer items-start gap-2.5 text-xs"
@@ -528,8 +679,17 @@ export function PrivacyPage({
           aria-modal="true"
           aria-label="Confirmar exclusão em cascata"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !busy) {
+              setDeleteOpen(false);
+            }
+          }}
         >
-          <div className="mica-elevated w-full max-w-lg rounded-2xl p-6">
+          <div
+            ref={deleteModalRef}
+            tabIndex={-1}
+            className="mica-elevated w-full max-w-lg rounded-2xl p-6"
+          >
             <h3 className="font-display text-lg font-semibold" style={{ color: "var(--text-1)" }}>
               Confirmar exclusão de dados locais
             </h3>
@@ -586,10 +746,10 @@ export function PrivacyPage({
                         aria-label="Sessão armazenada para excluir"
                         value={effectiveSessionId}
                         onChange={(e) => setSelectedSessionId(e.target.value)}
-                        className="font-mono-tabular mt-1 w-full rounded-lg px-2.5 py-2 text-xs outline-none"
+                        className="font-mono-tabular mt-1 w-full rounded-lg px-2.5 py-2 text-xs"
                         style={{
                           backgroundColor: "var(--bg-root)",
-                          border: "1px solid var(--border-strong)",
+                          border: "1px solid var(--border-control)",
                           color: "var(--text-1)",
                         }}
                       >
@@ -613,10 +773,10 @@ export function PrivacyPage({
                     max={3650}
                     value={deleteDays}
                     onChange={(e) => setDeleteDays(Math.max(1, Number(e.target.value) || 1))}
-                    className="font-mono-tabular mt-1 w-28 rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                    className="font-mono-tabular mt-1 w-28 rounded-lg px-2.5 py-1.5 text-xs"
                     style={{
                       backgroundColor: "var(--bg-root)",
-                      border: "1px solid var(--border-strong)",
+                      border: "1px solid var(--border-control)",
                       color: "var(--text-1)",
                     }}
                   />

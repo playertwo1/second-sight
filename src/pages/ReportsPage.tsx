@@ -1,4 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { parseIpcError } from "../components/format";
+import { handleRovingKeyDown } from "../components/rovingFocus";
+import {
+  fallbackDocumentsFilePath,
+  isNativeFileDialogAvailable,
+  pickSaveFile,
+  resolveDefaultDocumentsFile,
+} from "../ipc/fileDialog";
 import type {
   ExportFormat,
   ExportPreviewDto,
@@ -21,7 +29,29 @@ interface ReportsPageProps {
   onLoadDemo: () => void;
 }
 
-const DEFAULT_EXPORT_DESTINATION = "C:\\Users\\Public\\Documents\\second-sight-relatorio.md";
+const DEFAULT_EXPORT_FILENAME = "second-sight-relatorio.md";
+const DEFAULT_EXPORT_DESTINATION = fallbackDocumentsFilePath(DEFAULT_EXPORT_FILENAME);
+
+function buildExportFilters(activeFormat: ExportFormat) {
+  const all = [
+    { format: "markdown" as const, name: "Markdown", extensions: ["md"] },
+    { format: "json" as const, name: "JSON", extensions: ["json"] },
+    { format: "csv" as const, name: "CSV", extensions: ["csv"] },
+  ];
+  const prioritized = [
+    ...all.filter((f) => f.format === activeFormat),
+    ...all.filter((f) => f.format !== activeFormat),
+  ];
+  return prioritized.map(({ name, extensions }) => ({ name, extensions }));
+}
+
+function inferExportFormatFromPath(path: string): ExportFormat | null {
+  const lower = path.trim().toLowerCase();
+  if (lower.endsWith(".json")) return "json";
+  if (lower.endsWith(".csv")) return "csv";
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "markdown";
+  return null;
+}
 
 function formatExtension(format: ExportFormat): string {
   return format === "markdown" ? ".md" : `.${format}`;
@@ -47,6 +77,11 @@ function formatDurationMinutes(ms: number): string {
   return `${h}h ${String(m).padStart(2, "0")}m`;
 }
 
+const EXPORT_CONTENT_OPTIONS: Array<{ includePlans: boolean; label: string }> = [
+  { includePlans: false, label: "Relatório de sessões" },
+  { includePlans: true, label: "Planos revisáveis (.md)" },
+];
+
 export function ReportsPage({
   kpis,
   exportPreview,
@@ -60,11 +95,59 @@ export function ReportsPage({
   const [format, setFormat] = useState<ExportFormat>("markdown");
   const [includePlans, setIncludePlans] = useState(defaultIncludePlans);
   const [destination, setDestination] = useState(DEFAULT_EXPORT_DESTINATION);
+  const [pickerNotice, setPickerNotice] = useState<string | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const userEditedDestinationRef = useRef(false);
+  const formatRef = useRef<ExportFormat>(format);
+  const exportContentRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    formatRef.current = format;
+  }, [format]);
+
+  useEffect(() => {
+    let active = true;
+    void resolveDefaultDocumentsFile(DEFAULT_EXPORT_FILENAME).then((resolved) => {
+      if (!active || userEditedDestinationRef.current) return;
+      setDestination(replaceDestinationExtension(resolved, formatRef.current));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSelectFormat = (nextFormat: ExportFormat) => {
     setFormat(nextFormat);
+    formatRef.current = nextFormat;
     setDestination((prev) => replaceDestinationExtension(prev, nextFormat));
+  };
+
+  const handlePickDestination = async () => {
+    setPickerNotice(null);
+    if (!isNativeFileDialogAvailable()) {
+      setPickerNotice(
+        "Seletor nativo disponível no aplicativo desktop Tauri; no modo preview, edite o destino diretamente.",
+      );
+      return;
+    }
+    try {
+      const selected = await pickSaveFile({
+        title: "Escolher destino da exportação",
+        defaultPath: destination.trim() || undefined,
+        filters: buildExportFilters(format),
+      });
+      if (selected) {
+        userEditedDestinationRef.current = true;
+        setDestination(selected);
+        const inferred = inferExportFormatFromPath(selected);
+        if (inferred) {
+          setFormat(inferred);
+          formatRef.current = inferred;
+        }
+      }
+    } catch (err) {
+      setPickerNotice(parseIpcError(err));
+    }
   };
 
   const series = kpis.daily_series;
@@ -236,53 +319,90 @@ export function ReportsPage({
 
         <div className="mt-4 space-y-4">
           <div role="radiogroup" aria-label="Conteúdo da exportação" className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={!includePlans}
-              onClick={() => setIncludePlans(false)}
-              className="rounded-lg px-3 py-1.5 text-xs font-medium"
-              style={{
-                backgroundColor: !includePlans ? "var(--accent-soft)" : "var(--bg-surface-2)",
-                color: !includePlans ? "var(--text-1)" : "var(--text-2)",
-                border: !includePlans ? "1px solid var(--accent)" : "1px solid var(--border)",
-              }}
-            >
-              Relatório de sessões
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={includePlans}
-              onClick={() => setIncludePlans(true)}
-              className="rounded-lg px-3 py-1.5 text-xs font-medium"
-              style={{
-                backgroundColor: includePlans ? "var(--accent-soft)" : "var(--bg-surface-2)",
-                color: includePlans ? "var(--text-1)" : "var(--text-2)",
-                border: includePlans ? "1px solid var(--accent)" : "1px solid var(--border)",
-              }}
-            >
-              Planos revisáveis (.md)
-            </button>
+            {EXPORT_CONTENT_OPTIONS.map((opt, idx) => {
+              const selected = includePlans === opt.includePlans;
+              return (
+                <button
+                  key={opt.label}
+                  ref={(el) => {
+                    exportContentRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setIncludePlans(opt.includePlans)}
+                  onKeyDown={(e) =>
+                    handleRovingKeyDown(e, {
+                      items: EXPORT_CONTENT_OPTIONS,
+                      currentIndex: idx,
+                      orientation: "both",
+                      onSelect: (nextOpt) => setIncludePlans(nextOpt.includePlans),
+                      itemRefs: exportContentRefs,
+                    })
+                  }
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium"
+                  style={{
+                    backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-surface-2)",
+                    color: selected ? "var(--text-1)" : "var(--text-2)",
+                    border: selected
+                      ? "1px solid var(--accent)"
+                      : "1px solid var(--border-control)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
 
-          <label className="block text-xs font-medium" style={{ color: "var(--text-2)" }}>
-            <span>Destino local do arquivo</span>
-            <input
-              type="text"
-              value={destination}
-              onChange={(e) => setDestination(e.target.value)}
-              aria-label="Destino local do arquivo"
-              data-testid="export-destination-input"
-              placeholder="C:\\Users\\Public\\Documents\\second-sight-relatorio.md"
-              className="font-mono-tabular mt-1.5 w-full rounded-lg px-3 py-2 text-xs outline-none"
-              style={{
-                backgroundColor: "var(--bg-root)",
-                border: "1px solid var(--border-strong)",
-                color: "var(--text-1)",
-              }}
-            />
-          </label>
+          <div>
+            <label
+              htmlFor="export-destination-input"
+              className="block text-xs font-medium"
+              style={{ color: "var(--text-2)" }}
+            >
+              Destino local do arquivo
+            </label>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 sm:flex-nowrap">
+              <input
+                id="export-destination-input"
+                type="text"
+                value={destination}
+                onChange={(e) => {
+                  userEditedDestinationRef.current = true;
+                  setDestination(e.target.value);
+                }}
+                aria-label="Destino local do arquivo"
+                data-testid="export-destination-input"
+                placeholder={DEFAULT_EXPORT_DESTINATION}
+                className="font-mono-tabular min-w-0 flex-1 rounded-lg px-3 py-2 text-xs"
+                style={{
+                  backgroundColor: "var(--bg-root)",
+                  border: "1px solid var(--border-control)",
+                  color: "var(--text-1)",
+                }}
+              />
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handlePickDestination()}
+                data-testid="export-pick-destination-btn"
+                className="btn-secondary shrink-0 rounded-lg px-3 py-2 text-xs"
+              >
+                Escolher destino…
+              </button>
+            </div>
+            {pickerNotice && (
+              <p
+                role="status"
+                className="mt-1.5 text-[11px]"
+                style={{ color: "var(--text-3)" }}
+              >
+                {pickerNotice}
+              </p>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center gap-3">
             {(["markdown", "json", "csv"] as ExportFormat[]).map((fmt) => {

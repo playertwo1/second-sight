@@ -410,22 +410,26 @@ impl Storage {
         }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(|e| map_sqlite_err(&e))?;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO activity_intervals (id, session_id, app_id, start_ms, end_ms, state, quality)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(|e| map_sqlite_err(&e))?;
 
-        for iv in intervals {
-            if iv.end_ms <= iv.start_ms {
-                return Err(DomainError::invalid_input(
-                    "intervalo inválido: end_ms deve ser maior que start_ms",
-                ));
-            }
-            if iv.state == ActivityState::Unobserved && iv.app_id.is_some() {
-                return Err(DomainError::denied_scope(
-                    "intervalo não observado não pode conter app_id",
-                ));
-            }
-            tx.execute(
-                "INSERT INTO activity_intervals (id, session_id, app_id, start_ms, end_ms, state, quality)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
+            for iv in intervals {
+                if iv.end_ms <= iv.start_ms {
+                    return Err(DomainError::invalid_input(
+                        "intervalo inválido: end_ms deve ser maior que start_ms",
+                    ));
+                }
+                if iv.state == ActivityState::Unobserved && iv.app_id.is_some() {
+                    return Err(DomainError::denied_scope(
+                        "intervalo não observado não pode conter app_id",
+                    ));
+                }
+                stmt.execute(params![
                     iv.id.as_hyphenated().to_string(),
                     iv.session_id.as_hyphenated().to_string(),
                     iv.app_id.map(|a| a.as_hyphenated()),
@@ -433,9 +437,9 @@ impl Storage {
                     iv.end_ms as i64,
                     activity_state_to_str(iv.state),
                     observation_quality_to_str(iv.quality),
-                ],
-            )
-            .map_err(|e| map_sqlite_err(&e))?;
+                ])
+                .map_err(|e| map_sqlite_err(&e))?;
+            }
         }
 
         tx.commit().map_err(|e| map_sqlite_err(&e))?;
@@ -458,6 +462,50 @@ impl Storage {
             .map_err(|e| map_sqlite_err(&e))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| map_sqlite_err(&e))
+    }
+
+    /// Retorna os IDs de sessões que possuem linhas em `activity_intervals`,
+    /// mas ainda não possuem agregados materializados em `session_aggregates`.
+    pub fn list_sessions_missing_aggregates(&self) -> Result<Vec<Uuid>, DomainError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT ai.session_id
+                 FROM activity_intervals ai
+                 WHERE NOT EXISTS (
+                     SELECT 1
+                     FROM session_aggregates sa
+                     WHERE sa.session_id = ai.session_id
+                 )",
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id_str: String = row.get(0)?;
+                Ok(Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()))
+            })
+            .map_err(|e| map_sqlite_err(&e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| map_sqlite_err(&e))
+    }
+
+    /// Retorna `(intervals_count, aggregates_count)` diretamente via `SELECT COUNT(*)`
+    /// sem hidratar linhas individuais.
+    pub fn count_activity_intervals_and_aggregates(&self) -> Result<(u64, u64), DomainError> {
+        let conn = self.lock_conn()?;
+        let (intervals_count, aggregates_count): (i64, i64) = conn
+            .query_row(
+                "SELECT
+                     (SELECT COUNT(*) FROM activity_intervals),
+                     (SELECT COUNT(*) FROM session_aggregates)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+        Ok((
+            intervals_count.max(0) as u64,
+            aggregates_count.max(0) as u64,
+        ))
     }
 
     // -------------------------------------------------------------------------
@@ -536,6 +584,41 @@ impl Storage {
             .map_err(|e| map_sqlite_err(&e))?;
         let rows = stmt
             .query_map([], |row| {
+                let id_str: String = row.get(0)?;
+                let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil());
+                Ok(PrivacyAuditEntry {
+                    id,
+                    action: row.get(1)?,
+                    result: row.get(2)?,
+                    timestamp: row.get(3)?,
+                    policy_version: row.get(4)?,
+                })
+            })
+            .map_err(|e| map_sqlite_err(&e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| map_sqlite_err(&e))
+    }
+
+    /// Lista as `limit` entradas redigidas mais recentes de `privacy_audit`.
+    pub fn list_privacy_audit_recent(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<PrivacyAuditEntry>, DomainError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, action, result, timestamp, policy_version
+                 FROM privacy_audit
+                 ORDER BY timestamp DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| map_sqlite_err(&e))?;
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt
+            .query_map([limit_i64], |row| {
                 let id_str: String = row.get(0)?;
                 let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil());
                 Ok(PrivacyAuditEntry {

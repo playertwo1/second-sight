@@ -22,7 +22,8 @@ use second_sight_core::{
 };
 use second_sight_storage::{
     apply_user_only_acl, current_utc_iso, epoch_secs_to_utc_iso, parse_utc_iso_to_epoch_secs,
-    SessionIntervalizer, Storage, StoredSession, DELETION_LIMITATIONS_NOTICE, DOMAIN_TABLES,
+    SessionIntervalizer, Storage, StoredSession, CURRENT_SCHEMA_VERSION,
+    DELETION_LIMITATIONS_NOTICE, DOMAIN_TABLES, INITIAL_SCHEMA_SQL,
 };
 use synthetic_fixture::apps::blocked_apps;
 use synthetic_fixture::canaries::ALL_CANARIES;
@@ -145,11 +146,11 @@ fn migrations_create_exact_18_domain_tables_and_reopen_idempotently() {
         "o banco deve conter exatamente as 18 tabelas normativas da §9"
     );
 
-    // Verifica que apenas a migração v1 está aplicada (sem duplicar na reabertura).
+    // Verifica que todas as migrações até a versão atual estão aplicadas (sem duplicar na reabertura).
     let mig_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
         .expect("contar migrações");
-    assert_eq!(mig_count, 1);
+    assert_eq!(mig_count, CURRENT_SCHEMA_VERSION);
 
     // Verifica ausência de nomes proibidos em tabelas e colunas (exceto docs_url curado em shortcuts).
     let forbidden = [
@@ -2015,4 +2016,573 @@ fn r2_delete_unused_app_preserves_other_app_opportunities_and_notes() {
         assert_eq!(ev_cnt, 2);
         assert_eq!(fb_cnt, 2);
     }
+}
+
+#[test]
+fn migration_v2_upgrades_existing_v1_database_idempotently() {
+    let guard = TempDirGuard(temp_dir("v1-upgrade"));
+    let db_path = guard.0.join("second_sight.db");
+
+    // Cria um banco v1 legado manualmente (apenas 0001_initial_schema.sql).
+    {
+        let raw = Connection::open(&db_path).expect("criar banco v1");
+        raw.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 version    INTEGER PRIMARY KEY,
+                 applied_at TEXT NOT NULL
+             );",
+        )
+        .expect("criar schema_migrations");
+        raw.execute_batch(INITIAL_SCHEMA_SQL).expect("aplicar v1");
+        raw.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("registrar v1");
+    }
+
+    // Abrir via Storage::open deve aplicar v2 automaticamente e passar nas verificações.
+    {
+        let storage = Storage::open(&db_path).expect("abrir e migrar v1 -> v2");
+        assert!(storage.integrity_check().expect("integrity check"));
+    }
+
+    // Reabertura deve ser idempotente.
+    {
+        let _storage = Storage::open(&db_path).expect("reabrir banco migrado");
+    }
+
+    let raw = Connection::open(&db_path).expect("abrir conexão crua");
+    let versions: Vec<i64> = {
+        let mut stmt = raw
+            .prepare("SELECT version FROM schema_migrations ORDER BY version ASC")
+            .expect("prepare");
+        stmt.query_map([], |r| r.get(0))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect()
+    };
+    assert_eq!(versions, vec![1, 2]);
+
+    let has_index: bool = raw
+        .query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM sqlite_master
+                 WHERE type = 'index' AND name = 'idx_activity_session_start_end'
+             )",
+            [],
+            |r| r.get(0),
+        )
+        .expect("verificar índice composto");
+    assert!(
+        has_index,
+        "migração v2 deve criar o índice idx_activity_session_start_end"
+    );
+}
+
+#[test]
+fn overlap_triggers_enforce_boundaries_on_insert_and_update() {
+    let guard = TempDirGuard(temp_dir("overlap-boundaries"));
+    let db_path = guard.0.join("second_sight.db");
+    let storage = Storage::open(&db_path).expect("abrir banco");
+
+    let editor = make_profile("editor.exe", "Editor");
+    storage.upsert_app_profile(&editor).expect("upsert editor");
+    let consent = make_consent(&[editor.id]);
+    storage
+        .insert_consent_record(&consent)
+        .expect("insert consent");
+
+    let session_a = make_session(consent.id, current_utc_iso());
+    let session_b = make_session(consent.id, current_utc_iso());
+    storage
+        .create_session(&session_a)
+        .expect("create session_a");
+    storage
+        .create_session(&session_b)
+        .expect("create session_b");
+
+    let iv_1 = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_a.id,
+        app_id: Some(editor.id),
+        start_ms: 100,
+        end_ms: 200,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    let iv_2 = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_a.id,
+        app_id: Some(editor.id),
+        start_ms: 300,
+        end_ms: 400,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    storage
+        .insert_intervals(&[iv_1.clone(), iv_2.clone()])
+        .expect("inserir intervalos base");
+
+    let raw = Connection::open(&db_path).expect("conexão crua");
+    let sid_a = session_a.id.as_hyphenated().to_string();
+    let sid_b = session_b.id.as_hyphenated().to_string();
+    let app_id = editor.id.as_hyphenated();
+
+    let assert_overlapping_insert = |start_ms: i64, end_ms: i64, label: &str| {
+        let err = raw
+            .execute(
+                "INSERT INTO activity_intervals (id, session_id, app_id, start_ms, end_ms, state, quality)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'active', 'observed')",
+                rusqlite::params![
+                    Uuid::new_v4().as_hyphenated().to_string(),
+                    &sid_a,
+                    &app_id,
+                    start_ms,
+                    end_ms,
+                ],
+            )
+            .expect_err(&format!("insert sobreposto deve falhar: {label}"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("overlapping_interval"),
+            "esperado 'overlapping_interval' em {label}, obtido: {msg}"
+        );
+    };
+
+    // Casos de sobreposição em INSERT: leading, trailing, interior, enclosing, duplicata e bordas de lacuna.
+    assert_overlapping_insert(50, 150, "leading");
+    assert_overlapping_insert(150, 250, "trailing");
+    assert_overlapping_insert(120, 180, "interior");
+    assert_overlapping_insert(50, 250, "enclosing");
+    assert_overlapping_insert(100, 200, "exact duplicate");
+    assert_overlapping_insert(199, 300, "gap boundary -1ms left");
+    assert_overlapping_insert(200, 301, "gap boundary +1ms right");
+    assert_overlapping_insert(50, 450, "spanning multiple intervals");
+
+    // Mesma faixa em outra sessão deve ser permitida.
+    let iv_other_session = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_b.id,
+        app_id: Some(editor.id),
+        start_ms: 100,
+        end_ms: 200,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    storage
+        .insert_intervals(&[iv_other_session])
+        .expect("mesma faixa em outra sessão deve ser aceita");
+
+    // Casos limítrofes não sobrepostos em INSERT: antes, lacuna exata e depois.
+    let iv_before = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_a.id,
+        app_id: Some(editor.id),
+        start_ms: 0,
+        end_ms: 100,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    let iv_gap = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_a.id,
+        app_id: Some(editor.id),
+        start_ms: 200,
+        end_ms: 300,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    let iv_after = ActivityInterval {
+        id: Uuid::new_v4(),
+        session_id: session_a.id,
+        app_id: Some(editor.id),
+        start_ms: 400,
+        end_ms: 500,
+        state: ActivityState::Active,
+        quality: ObservationQuality::Observed,
+    };
+    storage
+        .insert_intervals(&[iv_before, iv_gap.clone(), iv_after])
+        .expect("bordas adjacentes sem sobreposição devem ser aceitas");
+
+    let listed = storage.list_intervals(session_a.id).expect("list");
+    let ranges: Vec<(u64, u64)> = listed.iter().map(|iv| (iv.start_ms, iv.end_ms)).collect();
+    assert_eq!(
+        ranges,
+        vec![(0, 100), (100, 200), (200, 300), (300, 400), (400, 500)]
+    );
+
+    // Casos de UPDATE: encolher e expandir o próprio intervalo sem conflitar consigo mesmo (id <> NEW.id).
+    let gap_id = iv_gap.id.as_hyphenated().to_string();
+    raw.execute(
+        "UPDATE activity_intervals SET start_ms = 220, end_ms = 280 WHERE id = ?1",
+        [&gap_id],
+    )
+    .expect("encolher próprio intervalo deve ser permitido");
+    raw.execute(
+        "UPDATE activity_intervals SET start_ms = 200, end_ms = 300 WHERE id = ?1",
+        [&gap_id],
+    )
+    .expect("expandir próprio intervalo até as bordas livres deve ser permitido");
+
+    let assert_overlapping_update = |target_sid: &str, start_ms: i64, end_ms: i64, label: &str| {
+        let err = raw
+            .execute(
+                "UPDATE activity_intervals SET session_id = ?1, start_ms = ?2, end_ms = ?3 WHERE id = ?4",
+                rusqlite::params![target_sid, start_ms, end_ms, &gap_id],
+            )
+            .expect_err(&format!("update sobreposto deve falhar: {label}"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("overlapping_interval"),
+            "esperado 'overlapping_interval' em update ({label}), obtido: {msg}"
+        );
+    };
+
+    assert_overlapping_update(&sid_a, 199, 250, "leading overlap into iv_1");
+    assert_overlapping_update(&sid_a, 250, 301, "trailing overlap into iv_2");
+    assert_overlapping_update(&sid_a, 120, 180, "interior overlap inside iv_1");
+    assert_overlapping_update(&sid_a, 50, 450, "enclosing multiple intervals");
+    assert_overlapping_update(&sid_b, 150, 250, "cross-session overlap into session_b");
+
+    // Mover o intervalo para faixa livre em session_b deve funcionar.
+    raw.execute(
+        "UPDATE activity_intervals SET session_id = ?1, start_ms = 200, end_ms = 300 WHERE id = ?2",
+        rusqlite::params![&sid_b, &gap_id],
+    )
+    .expect("mover para faixa livre em outra sessão deve ser permitido");
+}
+
+#[test]
+fn activity_intervals_queries_use_composite_index_without_temp_btree() {
+    let guard = TempDirGuard(temp_dir("query-plan"));
+    let db_path = guard.0.join("second_sight.db");
+    let _storage = Storage::open(&db_path).expect("abrir banco");
+
+    let raw = Connection::open(&db_path).expect("conexão crua");
+
+    let explain = |sql: &str| -> Vec<String> {
+        let mut stmt = raw
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepare explain");
+        stmt.query_map([], |r| r.get::<_, String>(3))
+            .expect("query explain")
+            .map(|r| r.expect("row"))
+            .collect()
+    };
+
+    // 1. Storage::list_intervals não deve usar TEMP B-TREE para ORDER BY.
+    let list_plan = explain(
+        "SELECT id, session_id, app_id, start_ms, end_ms, state, quality
+         FROM activity_intervals
+         WHERE session_id = 's1'
+         ORDER BY start_ms ASC",
+    );
+    let list_joined = list_plan.join(" | ");
+    assert!(
+        list_joined.contains("idx_activity_session_start_end"),
+        "list_intervals deve usar idx_activity_session_start_end, plano: {list_joined}"
+    );
+    assert!(
+        !list_joined.to_ascii_uppercase().contains("TEMP B-TREE"),
+        "list_intervals não deve usar TEMP B-TREE, plano: {list_joined}"
+    );
+
+    // 2. Subquery do trigger de INSERT deve usar COVERING INDEX sem TEMP B-TREE.
+    let insert_trigger_plan = explain(
+        "SELECT end_ms
+         FROM activity_intervals
+         WHERE session_id = 's1'
+           AND start_ms < 200
+         ORDER BY start_ms DESC
+         LIMIT 1",
+    );
+    let insert_joined = insert_trigger_plan.join(" | ");
+    assert!(
+        insert_joined.contains("COVERING INDEX idx_activity_session_start_end"),
+        "trigger de INSERT deve usar COVERING INDEX idx_activity_session_start_end, plano: {insert_joined}"
+    );
+    assert!(
+        !insert_joined.to_ascii_uppercase().contains("TEMP B-TREE"),
+        "trigger de INSERT não deve usar TEMP B-TREE, plano: {insert_joined}"
+    );
+
+    // 3. Subquery do trigger de UPDATE deve usar idx_activity_session_start_end sem TEMP B-TREE.
+    let update_trigger_plan = explain(
+        "SELECT end_ms
+         FROM activity_intervals
+         WHERE session_id = 's1'
+           AND id <> 'iv-1'
+           AND start_ms < 200
+         ORDER BY start_ms DESC
+         LIMIT 1",
+    );
+    let update_joined = update_trigger_plan.join(" | ");
+    assert!(
+        update_joined.contains("idx_activity_session_start_end"),
+        "trigger de UPDATE deve usar idx_activity_session_start_end, plano: {update_joined}"
+    );
+    assert!(
+        !update_joined.to_ascii_uppercase().contains("TEMP B-TREE"),
+        "trigger de UPDATE não deve usar TEMP B-TREE, plano: {update_joined}"
+    );
+}
+
+fn create_v1_backup_fixture(path: &Path) -> (Uuid, Uuid) {
+    let conn = Connection::open(path).expect("criar banco v1");
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE schema_migrations (
+             version    INTEGER PRIMARY KEY,
+             applied_at TEXT NOT NULL
+         );",
+    )
+    .expect("setup schema_migrations");
+    conn.execute_batch(INITIAL_SCHEMA_SQL)
+        .expect("aplicar schema v1");
+    conn.execute(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
+        [current_utc_iso()],
+    )
+    .expect("registrar v1");
+
+    let profile = make_profile("editor.exe", "Editor");
+    conn.execute(
+        "INSERT INTO app_profiles (id, app_key, label, consent_scope, enabled, created_at)
+         VALUES (?1, ?2, ?3, 'METADATA', 1, ?4)",
+        rusqlite::params![
+            profile.id.as_hyphenated(),
+            profile.app_key,
+            profile.label,
+            profile.created_at,
+        ],
+    )
+    .expect("inserir profile v1");
+
+    let consent = make_consent(&[profile.id]);
+    conn.execute(
+        "INSERT INTO consent_records (id, scope_version, mode, approved_at, expires_at, revoked_at, policy_version)
+         VALUES (?1, 1, 'METADATA', ?2, ?3, NULL, ?4)",
+        rusqlite::params![
+            consent.id.as_hyphenated().to_string(),
+            consent.approved_at,
+            consent.expires_at,
+            consent.policy_version,
+        ],
+    )
+    .expect("inserir consent v1");
+
+    let session = make_session(consent.id, current_utc_iso());
+    conn.execute(
+        "INSERT INTO sessions (id, consent_id, state, started_at, ended_at, planned_ms, last_heartbeat_ms, stop_reason)
+         VALUES (?1, ?2, 'OFF', ?3, NULL, 900000, 10000, NULL)",
+        rusqlite::params![
+            session.id.as_hyphenated().to_string(),
+            consent.id.as_hyphenated().to_string(),
+            session.started_at,
+        ],
+    )
+    .expect("inserir session v1");
+
+    let iv_id = Uuid::new_v4();
+    conn.execute(
+        "INSERT INTO activity_intervals (id, session_id, app_id, start_ms, end_ms, state, quality)
+         VALUES (?1, ?2, ?3, 0, 10000, 'active', 'observed')",
+        rusqlite::params![
+            iv_id.as_hyphenated().to_string(),
+            session.id.as_hyphenated().to_string(),
+            profile.id.as_hyphenated(),
+        ],
+    )
+    .expect("inserir interval v1");
+
+    conn.execute(
+        "INSERT INTO settings (key, typed_value, updated_at) VALUES ('idle_threshold_ms', '180000', ?1)",
+        [current_utc_iso()],
+    )
+    .expect("inserir setting v1");
+
+    (session.id, iv_id)
+}
+
+#[test]
+fn restore_from_valid_v1_backup_migrates_in_memory_and_preserves_source_file() {
+    let guard = TempDirGuard(temp_dir("v1-restore"));
+    let v1_path = guard.0.join("backup_v1.db");
+    let dst_path = guard.0.join("restored.db");
+
+    let (session_id, iv_id) = create_v1_backup_fixture(&v1_path);
+    let before_bytes = fs::read(&v1_path).expect("ler bytes originais v1");
+
+    let dst = Storage::open(&dst_path).expect("abrir destino");
+    dst.restore_from(&v1_path)
+        .expect("restauração de backup v1 legítimo deve suceder");
+
+    // Arquivo de backup original permanece intocado e sem sidecars WAL/SHM.
+    let after_bytes = fs::read(&v1_path).expect("ler bytes após restore");
+    assert_eq!(
+        before_bytes, after_bytes,
+        "backup v1 em disco não pode ser modificado durante restore"
+    );
+    assert!(
+        !PathBuf::from(format!("{}-wal", v1_path.display())).exists(),
+        "restore read-only não deve criar arquivo -wal ao lado do backup"
+    );
+    assert!(
+        !PathBuf::from(format!("{}-shm", v1_path.display())).exists(),
+        "restore read-only não deve criar arquivo -shm ao lado do backup"
+    );
+
+    // Dados preservados no destino.
+    assert_eq!(
+        dst.get_setting("idle_threshold_ms")
+            .expect("get idle_threshold_ms"),
+        Some("180000".to_owned())
+    );
+    let restored_intervals = dst
+        .list_intervals(session_id)
+        .expect("listar intervalos restaurados");
+    assert_eq!(restored_intervals.len(), 1);
+    assert_eq!(restored_intervals[0].id, iv_id);
+    assert_eq!(restored_intervals[0].start_ms, 0);
+    assert_eq!(restored_intervals[0].end_ms, 10_000);
+
+    // Destino atualizado para schema v2 com índice composto e triggers v2.
+    drop(dst);
+    let raw_dst = Connection::open(&dst_path).expect("abrir destino cru");
+    let max_version: i64 = raw_dst
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+            r.get(0)
+        })
+        .expect("ler max version");
+    assert_eq!(max_version, CURRENT_SCHEMA_VERSION);
+
+    let has_composite_index: bool = raw_dst
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_activity_session_start_end')",
+            [],
+            |r| r.get(0),
+        )
+        .expect("checar índice composto");
+    assert!(
+        has_composite_index,
+        "backup v1 restaurado deve receber índice composto v2"
+    );
+    second_sight_storage::verify_required_triggers(&raw_dst)
+        .expect("destino deve possuir triggers v2 válidos");
+}
+
+#[test]
+fn restore_from_v1_backup_rejects_missing_or_tampered_trigger() {
+    let guard = TempDirGuard(temp_dir("v1-tampered"));
+    let missing_trigger_path = guard.0.join("v1_missing_trigger.db");
+    let tampered_trigger_path = guard.0.join("v1_tampered_trigger.db");
+
+    create_v1_backup_fixture(&missing_trigger_path);
+    {
+        let conn = Connection::open(&missing_trigger_path).expect("abrir v1");
+        conn.execute_batch("DROP TRIGGER trg_activity_intervals_no_overlap_insert;")
+            .expect("remover trigger v1");
+    }
+
+    create_v1_backup_fixture(&tampered_trigger_path);
+    {
+        let conn = Connection::open(&tampered_trigger_path).expect("abrir v1 adulterado");
+        conn.execute_batch(
+            "DROP TRIGGER trg_activity_intervals_no_overlap_insert;
+             CREATE TRIGGER trg_activity_intervals_no_overlap_insert
+             BEFORE INSERT ON activity_intervals
+             BEGIN
+                 SELECT 1;
+             END;",
+        )
+        .expect("adulterar trigger v1");
+    }
+
+    let dst = Storage::open_in_memory().expect("abrir destino em memória");
+    let err_missing = dst
+        .restore_from(&missing_trigger_path)
+        .expect_err("backup v1 sem trigger obrigatório deve ser rejeitado");
+    assert_eq!(err_missing.code, ErrorCode::PolicyUnavailable);
+
+    let err_tampered = dst
+        .restore_from(&tampered_trigger_path)
+        .expect_err("backup v1 com trigger adulterado deve ser rejeitado");
+    assert_eq!(err_tampered.code, ErrorCode::PolicyUnavailable);
+}
+
+#[test]
+fn sql_overview_helpers_return_exact_counts_missing_aggregates_and_recent_audit() {
+    let storage = Storage::open_in_memory().expect("mem db");
+    let p_a = make_profile("editor.exe", "Editor");
+    storage.upsert_app_profile(&p_a).expect("p_a");
+    let consent = make_consent(&[p_a.id]);
+    storage.insert_consent_record(&consent).expect("consent");
+
+    let s1 = make_session(consent.id, current_utc_iso());
+    let s2 = make_session(consent.id, current_utc_iso());
+    storage.create_session(&s1).expect("s1");
+    storage.create_session(&s2).expect("s2");
+
+    storage
+        .insert_intervals(&[
+            ActivityInterval {
+                id: Uuid::new_v4(),
+                session_id: s1.id,
+                app_id: Some(p_a.id),
+                start_ms: 0,
+                end_ms: 5_000,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            },
+            ActivityInterval {
+                id: Uuid::new_v4(),
+                session_id: s2.id,
+                app_id: Some(p_a.id),
+                start_ms: 0,
+                end_ms: 4_000,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            },
+        ])
+        .expect("intervals");
+
+    // Apenas s1 tem agregados reconstruídos; s2 deve aparecer em missing_aggregates.
+    storage.rebuild_session_aggregates(s1.id).expect("agg s1");
+    let missing = storage
+        .list_sessions_missing_aggregates()
+        .expect("missing aggs");
+    assert_eq!(missing, vec![s2.id]);
+
+    let (iv_count, agg_count) = storage
+        .count_activity_intervals_and_aggregates()
+        .expect("counts before backfill");
+    assert_eq!(iv_count, 2);
+    assert_eq!(agg_count, 1);
+
+    // Após backfill de s2, nenhuma sessão fica pendente e contagem sobe para 2.
+    storage.rebuild_session_aggregates(s2.id).expect("agg s2");
+    assert!(storage
+        .list_sessions_missing_aggregates()
+        .expect("missing after backfill")
+        .is_empty());
+    let (iv_count_after, agg_count_after) = storage
+        .count_activity_intervals_and_aggregates()
+        .expect("counts after backfill");
+    assert_eq!(iv_count_after, 2);
+    assert_eq!(agg_count_after, 2);
+
+    // Auditoria limitada respeita limite pedido.
+    for i in 0..30 {
+        storage
+            .append_privacy_audit(&format!("action_{i}"), "ok", POLICY_VERSION)
+            .expect("audit");
+    }
+    let recent_25 = storage.list_privacy_audit_recent(25).expect("recent 25");
+    assert_eq!(recent_25.len(), 25);
+    assert!(storage
+        .list_privacy_audit_recent(0)
+        .expect("recent 0")
+        .is_empty());
 }
