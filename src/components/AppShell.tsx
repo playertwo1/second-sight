@@ -75,6 +75,9 @@ export function AppShell({
 
   return (
     <div className="flex min-h-screen w-full flex-col" style={{ backgroundColor: "var(--bg-root)" }}>
+      <a href="#main-content" className="skip-link">
+        Pular para o conteúdo principal
+      </a>
       {/* Barra superior estilo Windows 11 Obsidian Mica */}
       <header
         className="flex h-12 shrink-0 items-center justify-between gap-4 px-4"
@@ -110,7 +113,7 @@ export function AppShell({
             type="button"
             onClick={onOpenPalette}
             className="btn-secondary flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs"
-            aria-label="Abrir busca rápida (Ctrl+K)"
+            aria-label="Buscar ou ir para… (Ctrl+K)"
           >
             <span style={{ color: "var(--text-2)" }}>Buscar ou ir para…</span>
             <kbd
@@ -340,7 +343,7 @@ export function AppShell({
         </aside>
 
         {/* Área principal */}
-        <main className="min-w-0 flex-1 overflow-y-auto px-5 py-6 md:px-8">
+        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto px-5 py-6 md:px-8">
           <div className="mx-auto max-w-6xl">
             {(backendUnavailable || globalError) && (
               <div

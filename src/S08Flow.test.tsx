@@ -64,7 +64,7 @@ describe("Second Sight S08 — Telas 05-09 e Fluxo Sintético Fim-a-Fim", () => 
     });
     fireEvent.click(screen.getByRole("button", { name: "Útil · salvar" }));
     await waitFor(() => {
-      expect(screen.getByTestId("review-verdict-status").textContent).toContain("useful");
+      expect(screen.getByTestId("review-verdict-status").textContent).toContain("Útil");
     });
 
     // 07 — Atalhos (AC13, B8: sem target="_blank", copiar URL oficial)

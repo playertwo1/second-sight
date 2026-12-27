@@ -34,3 +34,29 @@ Qualquer alteração nas áreas abaixo requer revisão e aprovação humana expl
 - Não executar `git push`, criar PR remota, fazer merge, assinar binário ou publicar release sem autorização explícita do proprietário.
 - Nunca assumir que build, lint ou testes passaram sem executá-los de fato e registrar os comandos e resultados reais.
 - Nunca desativar ou afrouxar um teste (especialmente testes de privacidade/canário e P0) para obter check verde.
+
+## Comandos de verificação local
+
+Execute os comandos abaixo antes de reportar conclusão ou abrir PR (alinhados com `.github/workflows/ci.yml` e `CONTRIBUTING.md`):
+
+### Doctor local (Windows PowerShell)
+```powershell
+pwsh -File scripts/doctor.ps1
+```
+
+### Backend Rust (`src-tauri/`)
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+### Frontend React/TypeScript
+```powershell
+npm ci
+npm run lint
+npm run typecheck
+npm run test
+npm run build
+```
+

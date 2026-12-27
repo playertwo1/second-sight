@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { ScreenId, SessionState } from "../ipc/types";
+import { useModalFocusTrap } from "./useModalFocusTrap";
 
 interface CommandItem {
   id: string;
@@ -39,11 +40,13 @@ function CommandPaletteDialog({
   const [activeIndex, setActiveIndex] = useState(0);
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const onCloseRef = useRef(onClose);
 
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
+  useModalFocusTrap({
+    open: true,
+    containerRef: dialogRef,
+    initialFocusRef: inputRef,
+    onClose,
+  });
 
   const items = useMemo<CommandItem[]>(() => {
     const base: CommandItem[] = [
@@ -180,65 +183,9 @@ function CommandPaletteDialog({
     );
   }, [onLoadDemo, onNavigate, onPause, onResume, onStop, query, sessionState]);
 
-  useEffect(() => {
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    inputRef.current?.focus();
-
-    const getFocusable = (): HTMLElement[] => {
-      const root = dialogRef.current;
-      if (!root) return [];
-      return Array.from(
-        root.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), [href], select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-    };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onCloseRef.current();
-        return;
-      }
-      if (event.key === "Tab") {
-        const focusable = getFocusable();
-        if (focusable.length === 0) return;
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        const active = document.activeElement;
-        if (!dialogRef.current?.contains(active)) {
-          event.preventDefault();
-          (event.shiftKey ? last : first).focus();
-        } else if (event.shiftKey && active === first) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && active === last) {
-          event.preventDefault();
-          first.focus();
-        }
-      }
-    };
-
-    const onFocusIn = (event: FocusEvent) => {
-      const root = dialogRef.current;
-      if (!root) return;
-      if (event.target instanceof Node && !root.contains(event.target)) {
-        inputRef.current?.focus();
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown, true);
-    document.addEventListener("focusin", onFocusIn);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      document.removeEventListener("focusin", onFocusIn);
-      previouslyFocused?.focus();
-    };
-  }, []);
-
   const safeIndex = items.length === 0 ? 0 : Math.min(activeIndex, items.length - 1);
+  const activeOptionId =
+    items.length > 0 ? `command-palette-option-${items[safeIndex].id}` : undefined;
 
   return (
     <div
@@ -261,6 +208,12 @@ function CommandPaletteDialog({
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-label="Buscar tela ou ação"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-controls="command-palette-listbox"
+            aria-activedescendant={activeOptionId}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -285,18 +238,26 @@ function CommandPaletteDialog({
               }
             }}
             placeholder="Ir para tela ou executar ação..."
-            className="w-full bg-transparent text-sm outline-none"
+            className="w-full rounded bg-transparent text-sm"
             style={{ color: "var(--text-1)" }}
           />
-          <kbd
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar busca rápida"
             className="font-mono-tabular rounded border px-1.5 py-0.5 text-[11px]"
-            style={{ borderColor: "var(--border-strong)", color: "var(--text-2)" }}
+            style={{ borderColor: "var(--border-control)", color: "var(--text-2)" }}
           >
-            Esc
-          </kbd>
+            <kbd>Esc</kbd>
+          </button>
         </div>
 
-        <ul className="max-h-72 overflow-y-auto p-2" role="listbox" aria-label="Resultados">
+        <ul
+          id="command-palette-listbox"
+          className="max-h-72 overflow-y-auto p-2"
+          role="listbox"
+          aria-label="Resultados"
+        >
           {items.length === 0 ? (
             <li className="px-3 py-6 text-center text-sm" style={{ color: "var(--text-2)" }}>
               Nenhum comando encontrado para “{query}”.
@@ -304,41 +265,43 @@ function CommandPaletteDialog({
           ) : (
             items.map((item, idx) => {
               const selected = idx === safeIndex;
+              const optionId = `command-palette-option-${item.id}`;
               return (
-                <li key={item.id} role="option" aria-selected={selected}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      item.onSelect();
-                      onClose();
-                    }}
-                    onMouseEnter={() => setActiveIndex(idx)}
-                    className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left transition-colors"
-                    style={{
-                      backgroundColor: selected ? "var(--accent-soft)" : "transparent",
-                      color: "var(--text-1)",
-                    }}
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{item.label}</p>
-                      <p className="truncate text-xs" style={{ color: "var(--text-2)" }}>
-                        {item.description}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span className="text-[11px]" style={{ color: "var(--text-3)" }}>
-                        {item.group}
-                      </span>
-                      {item.shortcut && (
-                        <kbd
-                          className="font-mono-tabular rounded border px-1.5 py-0.5 text-[11px]"
-                          style={{ borderColor: "var(--border-strong)", color: "var(--text-2)" }}
-                        >
-                          {item.shortcut}
-                        </kbd>
-                      )}
-                    </div>
-                  </button>
+                <li
+                  key={item.id}
+                  id={optionId}
+                  role="option"
+                  aria-selected={selected}
+                  onClick={() => {
+                    item.onSelect();
+                    onClose();
+                  }}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left transition-colors"
+                  style={{
+                    backgroundColor: selected ? "var(--accent-soft)" : "transparent",
+                    color: "var(--text-1)",
+                  }}
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{item.label}</p>
+                    <p className="truncate text-xs" style={{ color: "var(--text-2)" }}>
+                      {item.description}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="text-[11px]" style={{ color: "var(--text-3)" }}>
+                      {item.group}
+                    </span>
+                    {item.shortcut && (
+                      <kbd
+                        className="font-mono-tabular rounded border px-1.5 py-0.5 text-[11px]"
+                        style={{ borderColor: "var(--border-control)", color: "var(--text-2)" }}
+                      >
+                        {item.shortcut}
+                      </kbd>
+                    )}
+                  </div>
                 </li>
               );
             })

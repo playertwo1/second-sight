@@ -63,6 +63,10 @@ const MIGRATIONS: [Migration; 2] = [
 
 /// Aplica todas as migrações pendentes de forma idempotente e transacional.
 pub fn run_migrations(conn: &mut Connection) -> Result<(), DomainError> {
+    run_migrations_up_to(conn, CURRENT_SCHEMA_VERSION)
+}
+
+fn run_migrations_up_to(conn: &mut Connection, max_version: i64) -> Result<(), DomainError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
              version    INTEGER PRIMARY KEY,
@@ -72,6 +76,9 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), DomainError> {
     .map_err(|e| map_sqlite_err(&e))?;
 
     for migration in MIGRATIONS {
+        if migration.version > max_version {
+            continue;
+        }
         let already_applied: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
@@ -99,9 +106,9 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn build_reference_connection() -> Result<Connection, DomainError> {
+fn build_reference_connection_at(target_version: i64) -> Result<Connection, DomainError> {
     let mut reference = Connection::open_in_memory().map_err(|e| map_sqlite_err(&e))?;
-    run_migrations(&mut reference)?;
+    run_migrations_up_to(&mut reference, target_version)?;
     Ok(reference)
 }
 
@@ -124,6 +131,15 @@ fn normalize_sql(sql: &str) -> String {
 /// `schema_migrations`, com as mesmas colunas do schema oficial (rejeitando
 /// tabelas ou colunas extras como `screenshots` ou `window_title`).
 pub fn verify_domain_tables(conn: &Connection) -> Result<(), DomainError> {
+    verify_domain_tables_for_version(conn, CURRENT_SCHEMA_VERSION)
+}
+
+/// Verifica tabelas de domínio e ausência de views contra o schema de referência
+/// na versão `target_version` (`1..=CURRENT_SCHEMA_VERSION`).
+pub fn verify_domain_tables_for_version(
+    conn: &Connection,
+    target_version: i64,
+) -> Result<(), DomainError> {
     let mut stmt = conn
         .prepare(
             "SELECT name FROM sqlite_master
@@ -145,7 +161,7 @@ pub fn verify_domain_tables(conn: &Connection) -> Result<(), DomainError> {
         ));
     }
 
-    let reference = build_reference_connection()?;
+    let reference = build_reference_connection_at(target_version)?;
     for table in &expected {
         if table_columns(conn, table)? != table_columns(&reference, table)? {
             return Err(DomainError::policy_unavailable(
@@ -171,6 +187,15 @@ pub fn verify_domain_tables(conn: &Connection) -> Result<(), DomainError> {
 /// Verifica se o banco contém **exatamente** os triggers obrigatórios de não sobreposição
 /// com a definição SQL exata do schema oficial (rejeitando triggers ausentes, adulterados ou extras).
 pub fn verify_required_triggers(conn: &Connection) -> Result<(), DomainError> {
+    verify_required_triggers_for_version(conn, CURRENT_SCHEMA_VERSION)
+}
+
+/// Verifica se o banco contém **exatamente** os triggers obrigatórios com a definição SQL
+/// esperada para a versão `target_version` (`1..=CURRENT_SCHEMA_VERSION`).
+pub fn verify_required_triggers_for_version(
+    conn: &Connection,
+    target_version: i64,
+) -> Result<(), DomainError> {
     let mut stmt = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
         .map_err(|e| map_sqlite_err(&e))?;
@@ -187,7 +212,7 @@ pub fn verify_required_triggers(conn: &Connection) -> Result<(), DomainError> {
         ));
     }
 
-    let reference = build_reference_connection()?;
+    let reference = build_reference_connection_at(target_version)?;
     for trigger in REQUIRED_TRIGGERS {
         let expected_sql: String = reference
             .query_row(
@@ -215,9 +240,22 @@ pub fn verify_required_triggers(conn: &Connection) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// Verifica se `schema_migrations` contém a versão 1 e não excede
-/// [`CURRENT_SCHEMA_VERSION`].
-pub fn verify_schema_version(conn: &Connection) -> Result<(), DomainError> {
+/// Verifica se `schema_migrations` contém a versão 1 e retorna a maior versão
+/// suportada quando `1 <= max_version <= CURRENT_SCHEMA_VERSION`.
+pub fn verify_supported_schema_version(conn: &Connection) -> Result<i64, DomainError> {
+    let has_table: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| map_sqlite_err(&e))?;
+    if !has_table {
+        return Err(DomainError::policy_unavailable(
+            "schema local incompleto, alterado ou com tabelas inesperadas",
+        ));
+    }
+
     let has_v1: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 1)",
@@ -238,9 +276,22 @@ pub fn verify_schema_version(conn: &Connection) -> Result<(), DomainError> {
         .map_err(|e| map_sqlite_err(&e))?;
 
     match max_version {
-        Some(v) if v == CURRENT_SCHEMA_VERSION => Ok(()),
+        Some(v) if (1..=CURRENT_SCHEMA_VERSION).contains(&v) => Ok(v),
         _ => Err(DomainError::policy_unavailable(
             "versão de schema incompatível com esta versão do aplicativo",
         )),
+    }
+}
+
+/// Verifica se `schema_migrations` contém a versão 1 e corresponde exatamente a
+/// [`CURRENT_SCHEMA_VERSION`].
+pub fn verify_schema_version(conn: &Connection) -> Result<(), DomainError> {
+    let version = verify_supported_schema_version(conn)?;
+    if version == CURRENT_SCHEMA_VERSION {
+        Ok(())
+    } else {
+        Err(DomainError::policy_unavailable(
+            "versão de schema incompatível com esta versão do aplicativo",
+        ))
     }
 }

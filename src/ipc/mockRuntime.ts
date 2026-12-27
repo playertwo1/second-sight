@@ -148,11 +148,16 @@ function buildFixtureIntervals(): IntervalDto[] {
   });
 }
 
-function summarize(intervals: IntervalDto[], sessionState: SessionState, dataSource: string): DashboardSummaryDto {
+function summarize(
+  intervals: IntervalDto[],
+  sessionState: SessionState,
+  dataSource: string,
+  sessionId: string | null = FIXTURE_SESSION_ID,
+): DashboardSummaryDto {
   if (intervals.length === 0) {
     return {
       session_state: sessionState,
-      session_id: null,
+      session_id: sessionId,
       active_ms: 0,
       idle_ms: 0,
       unobserved_ms: 0,
@@ -244,7 +249,7 @@ function summarize(intervals: IntervalDto[], sessionState: SessionState, dataSou
 
   return {
     session_state: sessionState,
-    session_id: FIXTURE_SESSION_ID,
+    session_id: sessionId,
     active_ms: activeMs,
     idle_ms: idleMs,
     unobserved_ms: unobservedMs,
@@ -487,9 +492,16 @@ function renderPlanMarkdown(templateId: string, description: string): { title: s
   return { title, markdown };
 }
 
+export interface MockSeedSession {
+  session: StoredSessionSummaryDto;
+  intervals: IntervalDto[];
+  opportunities?: OpportunityDto[];
+}
+
 export interface MockRuntimeOptions {
   initialState?: SessionState;
   preloadFixture?: boolean;
+  seedSessions?: MockSeedSession[];
 }
 
 export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTransport {
@@ -519,9 +531,20 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
       state: "OFF",
     });
   }
+  let opportunities: OpportunityDto[] = options.preloadFixture ? buildFixtureOpportunities() : [];
+  if (options.seedSessions) {
+    for (const seed of options.seedSessions) {
+      storedSessions.set(seed.session.id, { ...seed.session });
+      intervals = [...intervals, ...seed.intervals.map((i) => ({ ...i }))];
+      if (seed.opportunities) {
+        opportunities = [...opportunities, ...seed.opportunities.map((o) => ({ ...o }))];
+      }
+    }
+  }
   let retentionPolicy: RetentionPolicy = "days30";
   let settings: SettingsDto = {
     cpu_limit_pct: 5,
+    idle_threshold_secs: 120,
     pause_on_battery_saver: true,
     silent_alerts: true,
     reduced_motion: false,
@@ -544,11 +567,30 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
       policy_version: POLICY_VERSION,
     });
   };
-  let opportunities: OpportunityDto[] = options.preloadFixture ? buildFixtureOpportunities() : [];
   let trialRecords: TrialRecordDto[] = [];
   const shortcuts: CatalogEntryDto[] = buildSeedShortcuts();
   let plans: AutomationPlanDto[] = [];
   const pendingExports = new Map<string, ExportPreviewDto>();
+
+  const listSortedSessions = (): StoredSessionSummaryDto[] =>
+    Array.from(storedSessions.values())
+      .map((s) => ({ ...s }))
+      .sort((a, b) => b.started_at.localeCompare(a.started_at));
+
+  const resolveTargetSessionId = (rawSessionId: unknown): string | null => {
+    if (typeof rawSessionId === "string" && rawSessionId.trim().length > 0) {
+      return rawSessionId.trim();
+    }
+    const sorted = listSortedSessions();
+    const withIntervals = sorted.find((s) => intervals.some((i) => i.session_id === s.id));
+    if (withIntervals) {
+      return withIntervals.id;
+    }
+    if (sorted.length > 0) {
+      return sorted[0].id;
+    }
+    return intervals[0]?.session_id ?? null;
+  };
 
   const getTrayStatus = (): TrayStatusDto => {
     const now = Date.now();
@@ -724,24 +766,43 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
           return { ...snapshot } as T;
         }
 
-        case "activity_get_dashboard_summary":
-          return summarize(intervals, snapshot.state, intervals.length > 0 ? "fixture_demo" : "empty") as T;
+        case "activity_get_dashboard_summary": {
+          const targetSessionId = resolveTargetSessionId(args.sessionId);
+          const scopedIntervals = targetSessionId
+            ? intervals.filter((i) => i.session_id === targetSessionId)
+            : [];
+          const source =
+            scopedIntervals.length === 0
+              ? "empty"
+              : targetSessionId === FIXTURE_SESSION_ID
+                ? "fixture_demo"
+                : "session";
+          return summarize(scopedIntervals, snapshot.state, source, targetSessionId) as T;
+        }
 
-        case "activity_list_intervals":
-          return [...intervals] as T;
+        case "activity_list_intervals": {
+          const targetSessionId = resolveTargetSessionId(args.sessionId);
+          if (!targetSessionId) return [] as T;
+          return intervals.filter((i) => i.session_id === targetSessionId) as T;
+        }
 
-        case "activity_load_fixture_demo":
-          intervals = buildFixtureIntervals();
+        case "activity_load_fixture_demo": {
+          const fixtureIntervals = buildFixtureIntervals();
+          intervals = [
+            ...intervals.filter((i) => i.session_id !== FIXTURE_SESSION_ID),
+            ...fixtureIntervals,
+          ];
           storedSessions.set(FIXTURE_SESSION_ID, {
             id: FIXTURE_SESSION_ID,
             started_at: FIXTURE_STARTED_AT,
             ended_at: FIXTURE_ENDED_AT,
             state: "OFF",
           });
-          if (opportunities.length === 0) {
-            opportunities = buildFixtureOpportunities();
+          if (!opportunities.some((o) => o.session_id === FIXTURE_SESSION_ID)) {
+            opportunities = [...opportunities, ...buildFixtureOpportunities()];
           }
-          return summarize(intervals, snapshot.state, "fixture_demo") as T;
+          return summarize(fixtureIntervals, snapshot.state, "fixture_demo", FIXTURE_SESSION_ID) as T;
+        }
 
         case "privacy_get_overview": {
           const overview: PrivacyOverviewDto = {
@@ -753,7 +814,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             intervals_count: intervals.length,
             aggregates_count: intervals.length > 0 ? 5 : 0,
             opportunities_count: opportunities.length,
-            stored_sessions: Array.from(storedSessions.values()).map((s) => ({ ...s })),
+            stored_sessions: listSortedSessions(),
             privacy_audit: [...privacyAudit],
             deletion_limitations_notice: MOCK_DELETION_NOTICE,
           };
@@ -936,6 +997,19 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             }
             settings = { ...settings, cpu_limit_pct: patch.cpu_limit_pct };
           }
+          if (patch.idle_threshold_secs !== undefined) {
+            if (
+              !Number.isInteger(patch.idle_threshold_secs) ||
+              patch.idle_threshold_secs < 30 ||
+              patch.idle_threshold_secs > 900
+            ) {
+              throw domainError(
+                "INVALID_INPUT",
+                "Tempo de inatividade deve estar entre 30 e 900 segundos.",
+              );
+            }
+            settings = { ...settings, idle_threshold_secs: patch.idle_threshold_secs };
+          }
           if (patch.pause_on_battery_saver !== undefined) {
             settings = { ...settings, pause_on_battery_saver: patch.pause_on_battery_saver };
           }
@@ -956,11 +1030,20 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
           } as T;
         }
 
-        case "opportunities_list":
-          if (intervals.length > 0 && opportunities.length === 0) {
-            opportunities = buildFixtureOpportunities();
+        case "opportunities_list": {
+          const targetSessionId = resolveTargetSessionId(args.sessionId);
+          if (
+            targetSessionId === FIXTURE_SESSION_ID &&
+            intervals.some((i) => i.session_id === FIXTURE_SESSION_ID) &&
+            !opportunities.some((o) => o.session_id === FIXTURE_SESSION_ID)
+          ) {
+            opportunities = [...opportunities, ...buildFixtureOpportunities()];
           }
-          return opportunities.slice(0, 3).map((o) => ({ ...o })) as T;
+          const scoped = targetSessionId
+            ? opportunities.filter((o) => o.session_id === targetSessionId)
+            : opportunities;
+          return scoped.slice(0, 3).map((o) => ({ ...o })) as T;
+        }
 
         case "opportunity_review": {
           const oppId = String(args.opportunityId ?? "");

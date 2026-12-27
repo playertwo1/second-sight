@@ -4,6 +4,9 @@ import { healthDoctor, settingsGet, settingsUpdate } from "../ipc/client";
 import type { DoctorReport, SettingsDto } from "../ipc/types";
 
 const CPU_SLIDER_DEBOUNCE_MS = 300;
+const IDLE_THRESHOLD_PRESETS = [60, 120, 180, 300, 600] as const;
+const MIN_IDLE_THRESHOLD_SECS = 30;
+const MAX_IDLE_THRESHOLD_SECS = 900;
 
 const LOCKED_INTEGRATIONS = [
   {
@@ -39,11 +42,15 @@ export function SettingsPage({
   const [doctorBusy, setDoctorBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [draftCpuLimit, setDraftCpuLimit] = useState<number>(initialSettings?.cpu_limit_pct ?? 5);
+  const [draftIdleSecs, setDraftIdleSecs] = useState<string>(
+    String(initialSettings?.idle_threshold_secs ?? 120),
+  );
 
   const draftCpuLimitRef = useRef<number>(draftCpuLimit);
   const lastCommittedCpuRef = useRef<number>(initialSettings?.cpu_limit_pct ?? 5);
   const isPointerDraggingRef = useRef(false);
   const userEditedCpuRef = useRef(false);
+  const userEditedIdleRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sliderSaveSeqRef = useRef(0);
 
@@ -58,6 +65,9 @@ export function SettingsPage({
           setDraftCpuLimit(next.cpu_limit_pct);
           draftCpuLimitRef.current = next.cpu_limit_pct;
           lastCommittedCpuRef.current = next.cpu_limit_pct;
+        }
+        if (!userEditedIdleRef.current) {
+          setDraftIdleSecs(String(next.idle_threshold_secs));
         }
       })
       .catch((err: unknown) => {
@@ -98,6 +108,7 @@ export function SettingsPage({
           setSettings(updated);
           onSettingsChanged?.(updated);
           lastCommittedCpuRef.current = updated.cpu_limit_pct;
+          setDraftIdleSecs(String(updated.idle_threshold_secs));
           setFeedback({ kind: "ok", text: "Ajustes locais salvos com segurança." });
         }
       } catch (err) {
@@ -157,6 +168,29 @@ export function SettingsPage({
   const handleCpuSliderCommitInteraction = () => {
     isPointerDraggingRef.current = false;
     commitCpuLimit(draftCpuLimitRef.current);
+  };
+
+  const handleSelectIdlePreset = (secs: number) => {
+    userEditedIdleRef.current = true;
+    setDraftIdleSecs(String(secs));
+    void handleSavePatch({ idle_threshold_secs: secs });
+  };
+
+  const handleCommitIdleInput = () => {
+    const parsed = Number(draftIdleSecs.trim());
+    if (
+      !Number.isInteger(parsed) ||
+      parsed < MIN_IDLE_THRESHOLD_SECS ||
+      parsed > MAX_IDLE_THRESHOLD_SECS
+    ) {
+      setFeedback({
+        kind: "error",
+        text: `Informe um número inteiro entre ${MIN_IDLE_THRESHOLD_SECS} e ${MAX_IDLE_THRESHOLD_SECS} segundos.`,
+      });
+      return;
+    }
+    if (parsed === currentSettings?.idle_threshold_secs) return;
+    void handleSavePatch({ idle_threshold_secs: parsed });
   };
 
   const handleRunDoctor = async () => {
@@ -255,6 +289,105 @@ export function SettingsPage({
               />
             </label>
 
+            {/* Tempo limite para considerar inatividade (idle) */}
+            <div
+              className="rounded-xl px-3.5 py-3"
+              style={{
+                backgroundColor: "var(--bg-surface-2)",
+                border: "1px solid var(--border)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label
+                    htmlFor="idle-threshold-input"
+                    className="block text-xs font-medium"
+                    style={{ color: "var(--text-1)" }}
+                  >
+                    Tempo limite de inatividade (idle)
+                  </label>
+                  <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-3)" }}>
+                    Intervalo sem interação antes de marcar o período como ocioso (30s a 900s).
+                  </p>
+                </div>
+                <span
+                  data-testid="idle-threshold-value"
+                  className="font-mono-tabular text-xs font-semibold"
+                  style={{ color: "var(--text-1)" }}
+                >
+                  {currentSettings?.idle_threshold_secs ?? 120}s
+                </span>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {IDLE_THRESHOLD_PRESETS.map((secs) => {
+                  const active = (currentSettings?.idle_threshold_secs ?? 120) === secs;
+                  return (
+                    <button
+                      key={secs}
+                      type="button"
+                      disabled={busy || !currentSettings}
+                      aria-pressed={active}
+                      onClick={() => handleSelectIdlePreset(secs)}
+                      className="font-mono-tabular rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors"
+                      style={{
+                        backgroundColor: active ? "var(--accent-soft)" : "var(--bg-root)",
+                        border: active
+                          ? "1px solid var(--accent)"
+                          : "1px solid var(--border-control)",
+                        color: active ? "var(--text-1)" : "var(--text-2)",
+                      }}
+                    >
+                      {secs}s
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <input
+                  id="idle-threshold-input"
+                  type="number"
+                  min={MIN_IDLE_THRESHOLD_SECS}
+                  max={MAX_IDLE_THRESHOLD_SECS}
+                  step={10}
+                  aria-label="Tempo limite de inatividade em segundos"
+                  data-testid="idle-threshold-input"
+                  value={draftIdleSecs}
+                  disabled={busy || !currentSettings}
+                  onChange={(e) => {
+                    userEditedIdleRef.current = true;
+                    setDraftIdleSecs(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleCommitIdleInput();
+                    }
+                  }}
+                  className="font-mono-tabular w-28 rounded-lg px-2.5 py-1.5 text-xs"
+                  style={{
+                    backgroundColor: "var(--bg-root)",
+                    border: "1px solid var(--border-control)",
+                    color: "var(--text-1)",
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={busy || !currentSettings}
+                  onClick={handleCommitIdleInput}
+                  data-testid="idle-threshold-save-btn"
+                  className="btn-secondary rounded-lg px-3 py-1.5 text-xs"
+                >
+                  Aplicar segundos
+                </button>
+              </div>
+
+              <p className="mt-2 text-[11px]" style={{ color: "var(--text-3)" }}>
+                Alterações no limite de inatividade passam a valer na próxima sessão iniciada.
+              </p>
+            </div>
+
             {[
               {
                 key: "pause_on_battery_saver" as const,
@@ -320,7 +453,8 @@ export function SettingsPage({
             Limites salvos localmente e ativos para
             futuras sessões de coleta local:{" "}
             <span className="font-mono-tabular" style={{ color: "var(--text-1)" }}>
-              CPU ≤ {currentSettings?.cpu_limit_pct ?? 5}% · economia de bateria:{" "}
+              CPU ≤ {currentSettings?.cpu_limit_pct ?? 5}% · inatividade:{" "}
+              {currentSettings?.idle_threshold_secs ?? 120}s · economia de bateria:{" "}
               {currentSettings?.pause_on_battery_saver ?? true ? "pausa ativa" : "desativada"} · alertas
               silenciosos: {currentSettings?.silent_alerts ?? true ? "ligados" : "desligados"}
             </span>

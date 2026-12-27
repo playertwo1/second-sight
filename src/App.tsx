@@ -14,6 +14,7 @@ import {
   plansDiscard,
   plansDraft,
   plansList,
+  privacyGetOverview,
   reportsGetWeeklyKpis,
   sessionConfirm,
   sessionGetState,
@@ -45,6 +46,7 @@ import type {
   ScreenId,
   SessionSnapshot,
   SettingsDto,
+  StoredSessionSummaryDto,
   TrayStatusDto,
   TrialRecordDto,
   TrialSummaryDto,
@@ -122,6 +124,9 @@ export default function App() {
   const [preview, setPreview] = useState<ConsentPreview | null>(null);
   const [summary, setSummary] = useState<DashboardSummaryDto>(INITIAL_SUMMARY);
   const [intervals, setIntervals] = useState<IntervalDto[]>([]);
+  const [storedSessions, setStoredSessions] = useState<StoredSessionSummaryDto[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const selectedSessionIdRef = useRef<string | null>(null);
   const [opportunities, setOpportunities] = useState<OpportunityDto[]>([]);
   const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
   const [trials, setTrials] = useState<TrialRecordDto[]>([]);
@@ -188,14 +193,26 @@ export default function App() {
     document.documentElement.dataset.highContrast = settings?.high_contrast ? "true" : "false";
   }, [settings?.reduced_motion, settings?.high_contrast]);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (overrideSessionId?: string | null) => {
     try {
+      const overview = await privacyGetOverview();
+      const nextSessions = overview.stored_sessions;
+      setStoredSessions(nextSessions);
+
+      let effectiveSessionId =
+        overrideSessionId !== undefined ? overrideSessionId : selectedSessionIdRef.current;
+      if (effectiveSessionId && !nextSessions.some((s) => s.id === effectiveSessionId)) {
+        effectiveSessionId = null;
+        selectedSessionIdRef.current = null;
+        setSelectedSessionId(null);
+      }
+
       const [nextSnap, nextTray, nextApps, nextSummary, nextIntervals] = await Promise.all([
         sessionGetState(),
         trayGetStatus(),
         sessionListKnownSafeApps(),
-        activityGetDashboardSummary(),
-        activityListIntervals(),
+        activityGetDashboardSummary(effectiveSessionId),
+        activityListIntervals(effectiveSessionId),
       ]);
       setSnapshot(nextSnap);
       setTrayStatus(nextTray);
@@ -220,28 +237,43 @@ export default function App() {
       shortcutsSearch(),
       plansList(),
       settingsGet(),
+      privacyGetOverview(),
     ])
-      .then(([nextSnap, nextTray, nextApps, nextSummary, nextIntervals, nextOpps, nextShortcuts, nextPlans, nextSettings]) => {
-        if (!active) return;
-        setSnapshot(nextSnap);
-        setTrayStatus(nextTray);
-        setAvailableApps(nextApps);
-        setSummary(nextSummary);
-        setIntervals(nextIntervals);
-        setOpportunities(nextOpps);
-        setShortcuts(nextShortcuts);
-        setPlans(nextPlans);
-        setSettings(nextSettings);
-        setSelectedOpportunityId((prev) => prev ?? nextOpps[0]?.id ?? null);
-        if (
-          !userNavigatedRef.current &&
-          (nextSnap.state !== "OFF" || nextSummary.total_ms > 0 || nextOpps.length > 0)
-        ) {
-          setActiveScreen("dashboard");
-        }
-        clearBackendFailure();
-        return reportsGetWeeklyKpis(nextOpps.map((o) => o.id));
-      })
+      .then(
+        ([
+          nextSnap,
+          nextTray,
+          nextApps,
+          nextSummary,
+          nextIntervals,
+          nextOpps,
+          nextShortcuts,
+          nextPlans,
+          nextSettings,
+          nextOverview,
+        ]) => {
+          if (!active) return;
+          setSnapshot(nextSnap);
+          setTrayStatus(nextTray);
+          setAvailableApps(nextApps);
+          setSummary(nextSummary);
+          setIntervals(nextIntervals);
+          setOpportunities(nextOpps);
+          setShortcuts(nextShortcuts);
+          setPlans(nextPlans);
+          setSettings(nextSettings);
+          setStoredSessions(nextOverview.stored_sessions);
+          setSelectedOpportunityId((prev) => prev ?? nextOpps[0]?.id ?? null);
+          if (
+            !userNavigatedRef.current &&
+            (nextSnap.state !== "OFF" || nextSummary.total_ms > 0 || nextOpps.length > 0)
+          ) {
+            setActiveScreen("dashboard");
+          }
+          clearBackendFailure();
+          return reportsGetWeeklyKpis(nextOpps.map((o) => o.id));
+        },
+      )
       .then((nextKpis) => {
         if (!active || !nextKpis) return;
         setKpis(nextKpis);
@@ -305,36 +337,73 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const refreshInsights = useCallback(async (knownOppIds?: string[]) => {
-    try {
-      const [nextOpps, nextShortcuts, nextPlans] = await Promise.all([
-        opportunitiesList(),
-        shortcutsSearch(),
-        plansList(),
-      ]);
-      setOpportunities(nextOpps);
-      setShortcuts(nextShortcuts);
-      setPlans(nextPlans);
-      setSelectedOpportunityId((prev) => prev ?? nextOpps[0]?.id ?? null);
-      const ids = knownOppIds ?? nextOpps.map((o) => o.id);
-      const nextKpis = await reportsGetWeeklyKpis(ids);
-      setKpis(nextKpis);
-    } catch (err) {
-      reportActionError(err);
-    }
-  }, [reportActionError]);
+  const refreshInsights = useCallback(
+    async (knownOppIds?: string[], overrideSessionId?: string | null) => {
+      const targetSessionId =
+        overrideSessionId !== undefined ? overrideSessionId : selectedSessionIdRef.current;
+      try {
+        const [nextOpps, nextShortcuts, nextPlans] = await Promise.all([
+          opportunitiesList(targetSessionId),
+          shortcutsSearch(),
+          plansList(),
+        ]);
+        setOpportunities(nextOpps);
+        setShortcuts(nextShortcuts);
+        setPlans(nextPlans);
+        setSelectedOpportunityId((prev) =>
+          prev && nextOpps.some((o) => o.id === prev) ? prev : nextOpps[0]?.id ?? null,
+        );
+        const ids = knownOppIds ?? nextOpps.map((o) => o.id);
+        const nextKpis = await reportsGetWeeklyKpis(ids);
+        setKpis(nextKpis);
+      } catch (err) {
+        reportActionError(err);
+      }
+    },
+    [reportActionError],
+  );
+
+  const handleSelectSession = useCallback(
+    async (nextSessionId: string | null) => {
+      selectedSessionIdRef.current = nextSessionId;
+      setSelectedSessionId(nextSessionId);
+      setBusyAction(true);
+      dismissError();
+      try {
+        const [nextSummary, nextIntervals, nextOpps] = await Promise.all([
+          activityGetDashboardSummary(nextSessionId),
+          activityListIntervals(nextSessionId),
+          opportunitiesList(nextSessionId),
+        ]);
+        setSummary(nextSummary);
+        setIntervals(nextIntervals);
+        setOpportunities(nextOpps);
+        setSelectedOpportunityId(nextOpps[0]?.id ?? null);
+      } catch (err) {
+        reportActionError(err);
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [dismissError, reportActionError],
+  );
 
   const handleLoadDemo = useCallback(async () => {
     setBusyAction(true);
     dismissError();
     try {
-      const [nextSummary, nextIntervals] = await Promise.all([
-        activityLoadFixtureDemo(),
-        activityListIntervals(),
-      ]);
+      const nextSummary = await activityLoadFixtureDemo();
+      const demoSessionId = nextSummary.session_id;
+      const overview = await privacyGetOverview();
+      setStoredSessions(overview.stored_sessions);
+      const isLatest = overview.stored_sessions[0]?.id === demoSessionId;
+      const nextSelected = isLatest ? null : demoSessionId;
+      selectedSessionIdRef.current = nextSelected;
+      setSelectedSessionId(nextSelected);
+      const nextIntervals = await activityListIntervals(nextSelected);
       setSummary(nextSummary);
       setIntervals(nextIntervals);
-      await refreshInsights();
+      await refreshInsights(undefined, nextSelected);
     } catch (err) {
       reportActionError(err);
     } finally {
@@ -343,7 +412,11 @@ export default function App() {
   }, [dismissError, refreshInsights, reportActionError]);
 
   const handleReviewOpportunity = useCallback(
-    async (opportunityId: string, verdict: FeedbackVerdict, safeNote?: string) => {
+    async (
+      opportunityId: string,
+      verdict: FeedbackVerdict,
+      safeNote?: string,
+    ): Promise<boolean> => {
       setBusyAction(true);
       dismissError();
       try {
@@ -353,8 +426,10 @@ export default function App() {
           opportunities.map((o) => o.id),
         );
         setKpis(nextKpis);
+        return true;
       } catch (err) {
         reportActionError(err);
+        return false;
       } finally {
         setBusyAction(false);
       }
@@ -479,7 +554,7 @@ export default function App() {
     await refreshAll();
     try {
       const [nextOpps, nextPlans] = await Promise.all([
-        opportunitiesList(),
+        opportunitiesList(selectedSessionIdRef.current),
         plansList(),
       ]);
       setOpportunities(nextOpps);
@@ -660,6 +735,29 @@ export default function App() {
     }
   }, [dismissError, refreshAll, reportActionError]);
 
+  const onLoadDemo = useCallback(() => {
+    void handleLoadDemo();
+  }, [handleLoadDemo]);
+
+  const onSelectSession = useCallback(
+    (id: string | null) => {
+      void handleSelectSession(id);
+    },
+    [handleSelectSession],
+  );
+
+  const onPause = useCallback(() => {
+    void handlePause();
+  }, [handlePause]);
+
+  const onResume = useCallback(() => {
+    void handleResume();
+  }, [handleResume]);
+
+  const onStop = useCallback(() => {
+    void handleStop();
+  }, [handleStop]);
+
   return (
     <>
       <AppShell
@@ -693,12 +791,15 @@ export default function App() {
             backendUnavailable={backendUnavailable}
             summary={summary}
             intervals={intervals}
+            storedSessions={storedSessions}
+            selectedSessionId={selectedSessionId}
             busyAction={busyAction}
             onNavigate={handleNavigate}
-            onLoadDemo={() => void handleLoadDemo()}
-            onPause={() => void handlePause()}
-            onResume={() => void handleResume()}
-            onStop={() => void handleStop()}
+            onLoadDemo={onLoadDemo}
+            onSelectSession={onSelectSession}
+            onPause={onPause}
+            onResume={onResume}
+            onStop={onStop}
           />
         )}
         {activeScreen === "session" && (
@@ -712,15 +813,18 @@ export default function App() {
             onConfirmPreview={(previewId) => void handleConfirmPreview(previewId)}
             onCancelPreview={() => void handleCancelPreview()}
             onResetSafeOff={() => void handleResetSafeOff()}
-            onStopSession={() => void handleStop()}
+            onStopSession={onStop}
           />
         )}
         {activeScreen === "activity" && (
           <ActivityPage
             intervals={intervals}
             dataSource={summary.data_source}
+            storedSessions={storedSessions}
+            selectedSessionId={selectedSessionId}
             busyAction={busyAction}
-            onLoadDemo={() => void handleLoadDemo()}
+            onLoadDemo={onLoadDemo}
+            onSelectSession={onSelectSession}
           />
         )}
         {activeScreen === "opportunities" && (

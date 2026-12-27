@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { handleRovingKeyDown } from "../components/rovingFocus";
 import { StatusBadge } from "../components/StatusBadge";
 import type { ScreenId, SessionState } from "../ipc/types";
 
@@ -48,12 +49,18 @@ const NEVER_COLLECTED_ITEMS = [
   },
 ];
 
+const PRIVACY_TABS: Array<{ id: PrivacyTab; label: string }> = [
+  { id: "observed", label: "O que é observado" },
+  { id: "never", label: "Nunca coletado" },
+];
+
 export function OnboardingPage({
   sessionState,
   backendUnavailable = false,
   onNavigate,
 }: OnboardingPageProps) {
   const [tab, setTab] = useState<PrivacyTab>("observed");
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const activeList = tab === "observed" ? OBSERVED_ITEMS : NEVER_COLLECTED_ITEMS;
 
   return (
@@ -61,7 +68,7 @@ export function OnboardingPage({
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="font-mono-tabular text-[11px] uppercase tracking-widest" style={{ color: "var(--text-3)" }}>
-            Tela 01 · Consentimento inicial
+            Consentimento inicial
           </p>
           <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
             Second Sight começa sempre desligado
@@ -98,67 +105,80 @@ export function OnboardingPage({
               role="tablist"
               aria-label="Alternar entre observado e nunca coletado"
               className="inline-flex rounded-lg p-1"
-              style={{ backgroundColor: "var(--bg-root)", border: "1px solid var(--border)" }}
+              style={{ backgroundColor: "var(--bg-root)", border: "1px solid var(--border-control)" }}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "observed"}
-                onClick={() => setTab("observed")}
-                className="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
-                style={{
-                  backgroundColor: tab === "observed" ? "var(--bg-surface-2)" : "transparent",
-                  color: tab === "observed" ? "var(--text-1)" : "var(--text-2)",
-                  border: tab === "observed" ? "1px solid var(--border-strong)" : "1px solid transparent",
-                }}
-              >
-                O que é observado
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "never"}
-                onClick={() => setTab("never")}
-                className="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
-                style={{
-                  backgroundColor: tab === "never" ? "var(--bg-surface-2)" : "transparent",
-                  color: tab === "never" ? "var(--text-1)" : "var(--text-2)",
-                  border: tab === "never" ? "1px solid var(--border-strong)" : "1px solid transparent",
-                }}
-              >
-                Nunca coletado
-              </button>
+              {PRIVACY_TABS.map((opt, idx) => {
+                const selected = tab === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    ref={(el) => {
+                      tabRefs.current[idx] = el;
+                    }}
+                    id={`onboarding-tab-${opt.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    aria-controls="onboarding-privacy-panel"
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => setTab(opt.id)}
+                    onKeyDown={(e) =>
+                      handleRovingKeyDown(e, {
+                        items: PRIVACY_TABS,
+                        currentIndex: idx,
+                        orientation: "horizontal",
+                        onSelect: (nextOpt) => setTab(nextOpt.id),
+                        itemRefs: tabRefs,
+                      })
+                    }
+                    className="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
+                    style={{
+                      backgroundColor: selected ? "var(--bg-surface-2)" : "transparent",
+                      color: selected ? "var(--text-1)" : "var(--text-2)",
+                      border: selected ? "1px solid var(--border-control)" : "1px solid transparent",
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <ul className="mt-4 divide-y" style={{ borderColor: "var(--border)" }}>
-            {activeList.map((item) => (
-              <li
-                key={item.title}
-                className="flex items-start gap-3 py-3.5"
-                style={{ borderColor: "var(--border)" }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold"
-                  style={{
-                    backgroundColor: tab === "observed" ? "var(--ok-soft)" : "var(--danger-soft)",
-                    color: tab === "observed" ? "var(--ok)" : "var(--danger)",
-                  }}
+          <div
+            id="onboarding-privacy-panel"
+            role="tabpanel"
+            aria-labelledby={`onboarding-tab-${tab}`}
+          >
+            <ul className="mt-4 divide-y" style={{ borderColor: "var(--border)" }}>
+              {activeList.map((item) => (
+                <li
+                  key={item.title}
+                  className="flex items-start gap-3 py-3.5"
+                  style={{ borderColor: "var(--border)" }}
                 >
-                  {tab === "observed" ? "✓" : "✕"}
-                </span>
-                <div>
-                  <p className="text-sm font-medium" style={{ color: "var(--text-1)" }}>
-                    {item.title}
-                  </p>
-                  <p className="mt-0.5 text-xs" style={{ color: "var(--text-2)" }}>
-                    {item.detail}
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ul>
+                  <span
+                    aria-hidden="true"
+                    className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold"
+                    style={{
+                      backgroundColor: tab === "observed" ? "var(--ok-soft)" : "var(--danger-soft)",
+                      color: tab === "observed" ? "var(--ok)" : "var(--danger)",
+                    }}
+                  >
+                    {tab === "observed" ? "✓" : "✕"}
+                  </span>
+                  <div>
+                    <p className="text-sm font-medium" style={{ color: "var(--text-1)" }}>
+                      {item.title}
+                    </p>
+                    <p className="mt-0.5 text-xs" style={{ color: "var(--text-2)" }}>
+                      {item.detail}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
         </section>
 
         <section className="mica-panel flex flex-col justify-between rounded-2xl p-5 lg:col-span-5">
@@ -240,7 +260,7 @@ export function OnboardingPage({
             viewBox="0 0 880 138"
             className="h-auto w-full min-w-[640px]"
             role="img"
-            aria-label="Diagrama: Evento do SO passa por HardDenyList, KnownSafeCatalog e ConsentManager antes de chegar ao SQLite WAL local; falhas desviam para SAFE_OFF"
+            aria-label="Diagrama: Evento do SO passa por Lista de bloqueio, Apps permitidos e Consentimento antes de chegar ao Armazenamento local; falhas desviam para SAFE_OFF"
           >
             <defs>
               <marker id="arrow-muted" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
@@ -253,10 +273,10 @@ export function OnboardingPage({
 
             {[
               { x: 12, title: "1. Evento do SO", sub: "Estado / foco" },
-              { x: 192, title: "2. HardDenyList", sub: "9 categorias travadas" },
-              { x: 372, title: "3. KnownSafe", sub: "Allowlist explícita" },
-              { x: 552, title: "4. ConsentManager", sub: "Prazo + escopo SHA" },
-              { x: 732, title: "5. SQLite WAL", sub: "Metadados locais" },
+              { x: 192, title: "2. Lista de bloqueio", sub: "9 categorias travadas" },
+              { x: 372, title: "3. Apps permitidos", sub: "Seleção explícita" },
+              { x: 552, title: "4. Consentimento", sub: "Prazo + escopo SHA" },
+              { x: 732, title: "5. Armazenamento local", sub: "Metadados no dispositivo" },
             ].map((node, idx) => (
               <g key={node.title}>
                 <rect

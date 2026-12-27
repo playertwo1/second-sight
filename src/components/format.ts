@@ -1,6 +1,7 @@
 import type {
   ActivityState,
   AllowedDurationMinutes,
+  FeedbackVerdict,
   ObservationQuality,
   SessionState,
 } from "../ipc/types";
@@ -230,6 +231,44 @@ export function qualityLabel(quality: ObservationQuality): string {
       return "Lacuna anônima";
     case "recovered":
       return "Recuperado";
+  }
+}
+
+export function formatVerdictLabel(verdict: FeedbackVerdict): string {
+  switch (verdict) {
+    case "useful":
+      return "Útil";
+    case "not_applicable":
+      return "Não se aplica";
+    case "edit_hypothesis":
+      return "Hipótese editada";
+    case "dismiss":
+      return "Descartada";
+  }
+}
+
+export function formatOpportunityStatusLabel(status: string): string {
+  switch (status) {
+    case "open":
+      return "Aberta";
+    case "reviewed":
+      return "Revisada";
+    case "dismissed":
+      return "Descartada";
+    case "candidate":
+      return "Candidata";
+    case "needs_confirmation":
+      return "Aguardando confirmação";
+    case "actionable":
+      return "Acionável";
+    case "trial":
+      return "Em ensaio";
+    case "measured":
+      return "Medida";
+    case "archived":
+      return "Arquivada";
+    default:
+      return status;
   }
 }
 
