@@ -30,6 +30,7 @@ interface ReportsPageProps {
     includePlans: boolean,
     sessionIds?: string[] | null,
   ) => Promise<void>;
+  onInvalidatePreview?: () => void;
   onConfirmExport: (previewId: string) => Promise<void>;
   onLoadDemo: () => void;
 }
@@ -103,6 +104,7 @@ export function ReportsPage({
   defaultIncludePlans = false,
   busyAction,
   onGeneratePreview,
+  onInvalidatePreview,
   onConfirmExport,
   onLoadDemo,
 }: ReportsPageProps) {
@@ -141,12 +143,20 @@ export function ReportsPage({
     sessionScopeMode === "custom" &&
     effectiveSelectedSessionIds.length === 0;
 
+  const handleChangeIncludePlans = (nextIncludePlans: boolean) => {
+    if (nextIncludePlans === includePlans) return;
+    setIncludePlans(nextIncludePlans);
+    onInvalidatePreview?.();
+  };
+
   const handleChangeSessionScopeMode = (nextMode: SessionScopeMode) => {
+    if (nextMode === sessionScopeMode) return;
     setSessionScopeMode(nextMode);
     if (nextMode === "custom" && !hasCustomizedSessions) {
       setSelectedSessionIds(storedSessionIds);
       setHasCustomizedSessions(true);
     }
+    onInvalidatePreview?.();
   };
 
   const handleToggleSessionId = (sessionId: string) => {
@@ -158,22 +168,26 @@ export function ReportsPage({
       }
       return [...pruned, sessionId];
     });
+    onInvalidatePreview?.();
   };
 
   const handleSelectAllSessions = () => {
     setHasCustomizedSessions(true);
     setSelectedSessionIds(storedSessionIds);
+    onInvalidatePreview?.();
   };
 
   const handleExcludeDemoSessions = () => {
     setHasCustomizedSessions(true);
     setSelectedSessionIds(storedSessionIds.filter((id) => id !== FIXTURE_DEMO_SESSION_ID));
+    onInvalidatePreview?.();
   };
 
   const handleSelectCurrentSessionOnly = () => {
     if (!selectedSessionId || !storedSessionIdSet.has(selectedSessionId)) return;
     setHasCustomizedSessions(true);
     setSelectedSessionIds([selectedSessionId]);
+    onInvalidatePreview?.();
   };
 
   useEffect(() => {
@@ -192,9 +206,11 @@ export function ReportsPage({
   }, []);
 
   const handleSelectFormat = (nextFormat: ExportFormat) => {
+    if (nextFormat === format) return;
     setFormat(nextFormat);
     formatRef.current = nextFormat;
     setDestination((prev) => replaceDestinationExtension(prev, nextFormat));
+    onInvalidatePreview?.();
   };
 
   const handlePickDestination = async () => {
@@ -219,6 +235,7 @@ export function ReportsPage({
           setFormat(inferred);
           formatRef.current = inferred;
         }
+        onInvalidatePreview?.();
       }
     } catch (err) {
       setPickerNotice(parseIpcError(err));
@@ -406,13 +423,13 @@ export function ReportsPage({
                   role="radio"
                   aria-checked={selected}
                   tabIndex={selected ? 0 : -1}
-                  onClick={() => setIncludePlans(opt.includePlans)}
+                  onClick={() => handleChangeIncludePlans(opt.includePlans)}
                   onKeyDown={(e) =>
                     handleRovingKeyDown(e, {
                       items: EXPORT_CONTENT_OPTIONS,
                       currentIndex: idx,
                       orientation: "both",
-                      onSelect: (nextOpt) => setIncludePlans(nextOpt.includePlans),
+                      onSelect: (nextOpt) => handleChangeIncludePlans(nextOpt.includePlans),
                       itemRefs: exportContentRefs,
                     })
                   }
@@ -461,7 +478,6 @@ export function ReportsPage({
                         role="radio"
                         aria-checked={selected}
                         tabIndex={selected ? 0 : -1}
-                        disabled={busyAction}
                         onClick={() => handleChangeSessionScopeMode(opt.mode)}
                         onKeyDown={(e) =>
                           handleRovingKeyDown(e, {
@@ -502,7 +518,6 @@ export function ReportsPage({
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={busyAction}
                         onClick={handleSelectAllSessions}
                         className="btn-secondary rounded-lg px-2.5 py-1 text-[11px]"
                       >
@@ -511,7 +526,6 @@ export function ReportsPage({
                       {hasDemoSession && (
                         <button
                           type="button"
-                          disabled={busyAction}
                           onClick={handleExcludeDemoSessions}
                           className="btn-secondary rounded-lg px-2.5 py-1 text-[11px]"
                         >
@@ -521,7 +535,6 @@ export function ReportsPage({
                       {hasValidSelectedSession && (
                         <button
                           type="button"
-                          disabled={busyAction}
                           onClick={handleSelectCurrentSessionOnly}
                           className="btn-secondary rounded-lg px-2.5 py-1 text-[11px]"
                         >
@@ -556,7 +569,6 @@ export function ReportsPage({
                             <input
                               type="checkbox"
                               checked={checked}
-                              disabled={busyAction}
                               onChange={() => handleToggleSessionId(session.id)}
                               data-testid={`export-session-checkbox-${session.id}`}
                               className="h-3.5 w-3.5 shrink-0 accent-[#6C8CFF]"
@@ -626,6 +638,7 @@ export function ReportsPage({
                 onChange={(e) => {
                   userEditedDestinationRef.current = true;
                   setDestination(e.target.value);
+                  onInvalidatePreview?.();
                 }}
                 aria-label="Destino local do arquivo"
                 data-testid="export-destination-input"

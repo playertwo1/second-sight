@@ -1100,4 +1100,226 @@ describe("Bundled Active Insights — A11y, Idle Timeout & Session Switcher", ()
     expect(previewBtn.disabled).toBe(true);
     expect(screen.getByTestId("export-session-empty-hint")).toBeTruthy();
   });
+
+  it("invalida a prévia gerada ao mudar escopo, desmarcar sessões ou alterar parâmetros de exportação na ReportsPage", async () => {
+    const sessionA = "00000000-0000-4000-8000-0000000000d1";
+    const sessionB = "00000000-0000-4000-8000-0000000000d2";
+    const mock = createMockIpcTransport({
+      preloadFixture: true,
+      seedSessions: [
+        {
+          session: {
+            id: sessionA,
+            started_at: "2026-12-21T09:00:00Z",
+            ended_at: "2026-12-21T09:30:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "int-inv-a1",
+              session_id: sessionA,
+              app_id: "mock-code",
+              app_key: "code",
+              app_label: "VS Code",
+              start_ms: 0,
+              end_ms: 120_000,
+              duration_ms: 120_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+        },
+        {
+          session: {
+            id: sessionB,
+            started_at: "2026-12-22T14:00:00Z",
+            ended_at: "2026-12-22T14:45:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "int-inv-b1",
+              session_id: sessionB,
+              app_id: "mock-obsidian",
+              app_key: "obsidian",
+              app_label: "Obsidian",
+              start_ms: 0,
+              end_ms: 180_000,
+              duration_ms: 180_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+        },
+      ],
+    });
+    setIpcTransport(mock);
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Relatórios/ }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("export-session-scope-section")).toBeTruthy();
+    });
+
+    // 1. Gera prévia com "Todas as sessões" -> mudar escopo para "Selecionar sessões" deve invalidar a prévia
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Confirmar exportação" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("radio", { name: "Selecionar sessões" }));
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirmar exportação" })).toBeNull();
+
+    // 2. Gera prévia com todas marcadas -> desmarcar uma sessão invalida imediatamente a prévia
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId(`export-session-checkbox-${sessionA}`));
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirmar exportação" })).toBeNull();
+
+    // 3. Gera prévia novamente -> ação rápida "Excluir demo" invalida a prévia
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Excluir demo" }));
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+
+    // 4. Gera prévia -> alterar formato ou destino invalida a prévia
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: ".csv" }));
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByTestId("export-destination-input"), {
+      target: { value: "C:\\Users\\Public\\Documents\\novo-relatorio.csv" },
+    });
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+  });
+
+  it("descarta a resposta de uma prévia em andamento pedida antes da mudança de escopo ou seleção", async () => {
+    const sessionA = "00000000-0000-4000-8000-0000000000e1";
+    const sessionB = "00000000-0000-4000-8000-0000000000e2";
+    const mock = createMockIpcTransport({
+      preloadFixture: true,
+      seedSessions: [
+        {
+          session: {
+            id: sessionA,
+            started_at: "2026-12-21T09:00:00Z",
+            ended_at: "2026-12-21T09:30:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "int-race-a1",
+              session_id: sessionA,
+              app_id: "mock-code",
+              app_key: "code",
+              app_label: "VS Code",
+              start_ms: 0,
+              end_ms: 120_000,
+              duration_ms: 120_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+        },
+        {
+          session: {
+            id: sessionB,
+            started_at: "2026-12-22T14:00:00Z",
+            ended_at: "2026-12-22T14:45:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "int-race-b1",
+              session_id: sessionB,
+              app_id: "mock-obsidian",
+              app_key: "obsidian",
+              app_label: "Obsidian",
+              start_ms: 0,
+              end_ms: 180_000,
+              duration_ms: 180_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+        },
+      ],
+    });
+
+    let resolveFirstPreview: (() => void) | null = null;
+    let previewCallCount = 0;
+
+    setIpcTransport({
+      invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+        if (command === "export_preview") {
+          previewCallCount += 1;
+          if (previewCallCount === 1) {
+            return new Promise<T>((resolve, reject) => {
+              resolveFirstPreview = () => {
+                void mock.invoke<T>(command, args).then(resolve, reject);
+              };
+            });
+          }
+        }
+        return mock.invoke<T>(command, args);
+      },
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Relatórios/ }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("export-session-scope-section")).toBeTruthy();
+    });
+
+    // Inicia geração de prévia com "Todas as sessões" (em andamento / pendente)
+    const previewBtn = screen.getByRole("button", {
+      name: "Gerar preview de exportação",
+    }) as HTMLButtonElement;
+    fireEvent.click(previewBtn);
+
+    await waitFor(() => {
+      expect(previewCallCount).toBe(1);
+      expect(previewBtn.disabled).toBe(true);
+    });
+
+    // Antes de a prévia responder, o usuário muda o escopo e exclui a sessão demo
+    fireEvent.click(screen.getByRole("radio", { name: "Selecionar sessões" }));
+    fireEvent.click(screen.getByRole("button", { name: "Excluir demo" }));
+
+    // Agora a resposta obsoleta da 1ª chamada chega: deve ser descartada e busyAction deve liberar
+    resolveFirstPreview!();
+    await waitFor(() => {
+      expect(previewBtn.disabled).toBe(false);
+    });
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirmar exportação" })).toBeNull();
+
+    // Gerar nova prévia com a seleção atualizada funciona e mostra apenas 2 sessões
+    fireEvent.click(previewBtn);
+    await waitFor(() => {
+      expect(previewCallCount).toBe(2);
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+      expect(screen.getByText(/2 registro\(s\)/)).toBeTruthy();
+    });
+  });
 });
