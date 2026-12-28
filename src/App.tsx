@@ -567,12 +567,22 @@ export default function App() {
   }, [refreshAll, reportActionError]);
 
   const handleGenerateExportPreview = useCallback(
-    async (format: ExportFormat, destination: string, includePlans: boolean) => {
+    async (
+      format: ExportFormat,
+      destination: string,
+      includePlans: boolean,
+      sessionIds?: string[] | null,
+    ) => {
       setBusyAction(true);
       dismissError();
       setActiveExportReceipt(null);
       try {
-        const nextPreview = await exportPreview({ format, destination, includePlans });
+        const nextPreview = await exportPreview({
+          format,
+          destination,
+          includePlans,
+          sessionIds: sessionIds ?? null,
+        });
         setActiveExportPreview(nextPreview);
       } catch (err) {
         reportActionError(err);
@@ -881,6 +891,8 @@ export default function App() {
           <ReportsPage
             key={reportsIncludePlans ? "plans" : "sessions"}
             kpis={kpis}
+            storedSessions={storedSessions}
+            selectedSessionId={selectedSessionId}
             exportPreview={activeExportPreview}
             exportReceipt={activeExportReceipt}
             defaultIncludePlans={reportsIncludePlans}

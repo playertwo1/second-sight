@@ -4,6 +4,7 @@ import type {
   FeedbackVerdict,
   ObservationQuality,
   SessionState,
+  StoredSessionSummaryDto,
 } from "../ipc/types";
 
 export const KNOWN_SAFE_LABELS: Record<string, { label: string; group: string; monogram: string }> = {
@@ -294,4 +295,21 @@ export function parseIpcError(err: unknown): string {
     }
   }
   return "Operação recusada pelo núcleo de política.";
+}
+
+export function formatSessionOptionLabel(
+  session: StoredSessionSummaryDto,
+  isLatest: boolean,
+  demoSessionId: string,
+): string {
+  const parsed = new Date(session.started_at);
+  const dateLabel = Number.isNaN(parsed.getTime())
+    ? session.started_at
+    : parsed.toLocaleString("pt-BR", {
+        dateStyle: "short",
+        timeStyle: "short",
+      });
+  const demoTag = session.id === demoSessionId ? " · Demo" : "";
+  const latestTag = isLatest ? " (Mais recente)" : "";
+  return `${dateLabel} · ${session.state}${demoTag}${latestTag}`;
 }

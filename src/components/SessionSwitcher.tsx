@@ -1,4 +1,5 @@
 import type { StoredSessionSummaryDto } from "../ipc/types";
+import { formatSessionOptionLabel } from "./format";
 
 export const FIXTURE_DEMO_SESSION_ID = "00000000-0000-4000-8000-0000000000d0";
 
@@ -7,19 +8,6 @@ export interface SessionSwitcherProps {
   selectedSessionId: string | null;
   busy?: boolean;
   onSelectSession: (sessionId: string | null) => void;
-}
-
-function formatSessionOptionLabel(session: StoredSessionSummaryDto, isLatest: boolean): string {
-  const parsed = new Date(session.started_at);
-  const dateLabel = Number.isNaN(parsed.getTime())
-    ? session.started_at
-    : parsed.toLocaleString("pt-BR", {
-        dateStyle: "short",
-        timeStyle: "short",
-      });
-  const demoTag = session.id === FIXTURE_DEMO_SESSION_ID ? " · Demo" : "";
-  const latestTag = isLatest ? " (Mais recente)" : "";
-  return `${dateLabel} · ${session.state}${demoTag}${latestTag}`;
 }
 
 export function SessionSwitcher({
@@ -119,7 +107,7 @@ export function SessionSwitcher({
         >
           {sessions.map((session, idx) => (
             <option key={session.id} value={session.id}>
-              {formatSessionOptionLabel(session, idx === 0)}
+              {formatSessionOptionLabel(session, idx === 0, FIXTURE_DEMO_SESSION_ID)}
             </option>
           ))}
         </select>

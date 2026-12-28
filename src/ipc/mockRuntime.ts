@@ -1234,28 +1234,103 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
               "Não há rascunhos de planos disponíveis para exportação.",
             );
           }
-          if (!includePlans && intervals.length === 0) {
-            throw domainError(
-              "INVALID_INPUT",
-              "Não há sessões disponíveis para exportação.",
-            );
+
+          let selectedSessions: StoredSessionSummaryDto[] = [];
+          if (!includePlans) {
+            const allSessions: StoredSessionSummaryDto[] =
+              storedSessions.size > 0
+                ? listSortedSessions()
+                : Array.from(new Set(intervals.map((i) => i.session_id))).map((id) => ({
+                    id,
+                    started_at: new Date().toISOString(),
+                    ended_at: null,
+                    state: snapshot.state,
+                  }));
+
+            if (args.sessionIds !== undefined && args.sessionIds !== null) {
+              if (!Array.isArray(args.sessionIds) || args.sessionIds.length === 0) {
+                throw domainError(
+                  "INVALID_INPUT",
+                  "seleção de sessões para exportação está vazia",
+                );
+              }
+              const requestedIds = Array.from(
+                new Set(
+                  args.sessionIds
+                    .map((id) => (typeof id === "string" ? id.trim() : ""))
+                    .filter((id) => id.length > 0),
+                ),
+              );
+              if (requestedIds.length === 0) {
+                throw domainError(
+                  "INVALID_INPUT",
+                  "seleção de sessões para exportação está vazia",
+                );
+              }
+              const byId = new Map(allSessions.map((s) => [s.id, s]));
+              selectedSessions = requestedIds
+                .map((id) => byId.get(id))
+                .filter((s): s is StoredSessionSummaryDto => s !== undefined);
+              if (selectedSessions.length === 0) {
+                throw domainError(
+                  "INVALID_INPUT",
+                  "Nenhuma das sessões selecionadas foi encontrada para exportação.",
+                );
+              }
+            } else {
+              selectedSessions = allSessions;
+              if (selectedSessions.length === 0) {
+                throw domainError(
+                  "INVALID_INPUT",
+                  "Não há sessões disponíveis para exportação.",
+                );
+              }
+            }
           }
-          const sum = summarize(intervals, snapshot.state, intervals.length > 0 ? "fixture_demo" : "empty");
+
+          const sessionSummaries = selectedSessions.map((session) => {
+            const sessionIntervals = intervals.filter((i) => i.session_id === session.id);
+            const sum = summarize(
+              sessionIntervals,
+              snapshot.state,
+              session.id === FIXTURE_SESSION_ID ? "fixture_demo" : "session",
+              session.id,
+            );
+            return { session, sum };
+          });
+
+          const totalActiveMs = sessionSummaries.reduce((acc, item) => acc + item.sum.active_ms, 0);
+          const totalIdleMs = sessionSummaries.reduce((acc, item) => acc + item.sum.idle_ms, 0);
+          const totalUnobservedMs = sessionSummaries.reduce(
+            (acc, item) => acc + item.sum.unobserved_ms,
+            0,
+          );
+          const totalMs = totalActiveMs + totalIdleMs + totalUnobservedMs;
+          const totalCoveragePct =
+            totalMs === 0 ? 0 : Math.min(100, Math.round(((totalActiveMs + totalIdleMs) * 100) / totalMs));
+
           let payload: string;
           if (format === "markdown") {
             payload = includePlans
               ? plans.map((p) => p.plan_markdown).join("\n\n---\n\n")
-              : `# Exportação Second Sight\n\n- Sessões: ${intervals.length > 0 ? 1 : 0}\n- Ativo observado (ms): ${sum.active_ms}\n- Ocioso estimado (ms): ${sum.idle_ms}\n- Não observado (ms): ${sum.unobserved_ms}\n- Cobertura (%): ${sum.coverage_pct}\n`;
+              : `# Exportação Second Sight\n\n- Sessões: ${sessionSummaries.length}\n- Ativo observado (ms): ${totalActiveMs}\n- Ocioso estimado (ms): ${totalIdleMs}\n- Não observado (ms): ${totalUnobservedMs}\n- Cobertura (%): ${totalCoveragePct}\n${sessionSummaries.map(({ session, sum }) => `- Sessão ${session.id}: ${sum.active_ms} ms ativo`).join("\n")}\n`;
           } else if (format === "json") {
             payload = JSON.stringify(
               {
                 schema_version: 1,
                 format: "json",
                 destination: rawDestination,
-                record_count: includePlans ? plans.length : 1,
+                record_count: includePlans ? plans.length : sessionSummaries.length,
                 records: includePlans
                   ? plans.map((p) => ({ kind: "plan", plan_id: p.id, title: p.title, risk: p.risk, status: p.status }))
-                  : [{ kind: "session", session_id: FIXTURE_SESSION_ID, active_ms: sum.active_ms, idle_ms: sum.idle_ms, unobserved_ms: sum.unobserved_ms, transitions: sum.transitions }],
+                  : sessionSummaries.map(({ session, sum }) => ({
+                      kind: "session",
+                      session_id: session.id,
+                      active_ms: sum.active_ms,
+                      idle_ms: sum.idle_ms,
+                      unobserved_ms: sum.unobserved_ms,
+                      transitions: sum.transitions,
+                    })),
               },
               null,
               2,
@@ -1263,7 +1338,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
           } else {
             payload = includePlans
               ? `kind,id,timestamp,summary,active_ms,idle_ms,unobserved_ms,transitions,status\n${plans.map((p) => `plan,${p.id},${p.created_at},"${p.title.replaceAll('"', '""')}",0,0,0,0,${p.status}`).join("\n")}\n`
-              : `kind,id,timestamp,summary,active_ms,idle_ms,unobserved_ms,transitions,status\nsession,${FIXTURE_SESSION_ID},${new Date().toISOString()},,${sum.active_ms},${sum.idle_ms},${sum.unobserved_ms},${sum.transitions},observed\n`;
+              : `kind,id,timestamp,summary,active_ms,idle_ms,unobserved_ms,transitions,status\n${sessionSummaries.map(({ session, sum }) => `session,${session.id},${session.started_at},,${sum.active_ms},${sum.idle_ms},${sum.unobserved_ms},${sum.transitions},observed`).join("\n")}\n`;
           }
           const preview: ExportPreviewDto = {
             preview_id: generateUuidV4(),
@@ -1271,7 +1346,7 @@ export function createMockIpcTransport(options: MockRuntimeOptions = {}): IpcTra
             destination: rawDestination,
             payload_minimal: payload,
             payload_hash_sha256: deterministicHexHash(payload),
-            record_count: includePlans ? plans.length : 1,
+            record_count: includePlans ? plans.length : sessionSummaries.length,
           };
           pendingExports.set(preview.preview_id, preview);
           return { ...preview } as T;

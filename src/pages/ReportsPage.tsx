@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { parseIpcError } from "../components/format";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatSessionOptionLabel, parseIpcError } from "../components/format";
 import { handleRovingKeyDown } from "../components/rovingFocus";
+import { FIXTURE_DEMO_SESSION_ID } from "../components/SessionSwitcher";
 import {
   fallbackDocumentsFilePath,
   isNativeFileDialogAvailable,
@@ -11,11 +12,14 @@ import type {
   ExportFormat,
   ExportPreviewDto,
   ExportReceiptDto,
+  StoredSessionSummaryDto,
   WeeklyReportKpisDto,
 } from "../ipc/types";
 
 interface ReportsPageProps {
   kpis: WeeklyReportKpisDto;
+  storedSessions?: StoredSessionSummaryDto[];
+  selectedSessionId?: string | null;
   exportPreview: ExportPreviewDto | null;
   exportReceipt: ExportReceiptDto | null;
   defaultIncludePlans?: boolean;
@@ -24,6 +28,7 @@ interface ReportsPageProps {
     format: ExportFormat,
     destination: string,
     includePlans: boolean,
+    sessionIds?: string[] | null,
   ) => Promise<void>;
   onConfirmExport: (previewId: string) => Promise<void>;
   onLoadDemo: () => void;
@@ -82,8 +87,17 @@ const EXPORT_CONTENT_OPTIONS: Array<{ includePlans: boolean; label: string }> = 
   { includePlans: true, label: "Planos revisáveis (.md)" },
 ];
 
+type SessionScopeMode = "all" | "custom";
+
+const SESSION_SCOPE_OPTIONS: Array<{ mode: SessionScopeMode; label: string }> = [
+  { mode: "all", label: "Todas as sessões" },
+  { mode: "custom", label: "Selecionar sessões" },
+];
+
 export function ReportsPage({
   kpis,
+  storedSessions = [],
+  selectedSessionId = null,
   exportPreview,
   exportReceipt,
   defaultIncludePlans = false,
@@ -94,12 +108,73 @@ export function ReportsPage({
 }: ReportsPageProps) {
   const [format, setFormat] = useState<ExportFormat>("markdown");
   const [includePlans, setIncludePlans] = useState(defaultIncludePlans);
+  const [sessionScopeMode, setSessionScopeMode] = useState<SessionScopeMode>("all");
+  const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
+  const [hasCustomizedSessions, setHasCustomizedSessions] = useState(false);
   const [destination, setDestination] = useState(DEFAULT_EXPORT_DESTINATION);
   const [pickerNotice, setPickerNotice] = useState<string | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const userEditedDestinationRef = useRef(false);
   const formatRef = useRef<ExportFormat>(format);
   const exportContentRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const sessionScopeRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const storedSessionIds = useMemo(
+    () => storedSessions.map((session) => session.id),
+    [storedSessions],
+  );
+  const storedSessionIdSet = useMemo(() => new Set(storedSessionIds), [storedSessionIds]);
+  const effectiveSelectedSessionIds = useMemo(
+    () => selectedSessionIds.filter((id) => storedSessionIdSet.has(id)),
+    [selectedSessionIds, storedSessionIdSet],
+  );
+  const hasDemoSession = useMemo(
+    () => storedSessions.some((session) => session.id === FIXTURE_DEMO_SESSION_ID),
+    [storedSessions],
+  );
+  const hasValidSelectedSession = Boolean(
+    selectedSessionId && storedSessionIdSet.has(selectedSessionId),
+  );
+  const showSessionPicker = !includePlans && storedSessions.length > 0;
+  const isCustomSelectionEmpty =
+    showSessionPicker &&
+    sessionScopeMode === "custom" &&
+    effectiveSelectedSessionIds.length === 0;
+
+  const handleChangeSessionScopeMode = (nextMode: SessionScopeMode) => {
+    setSessionScopeMode(nextMode);
+    if (nextMode === "custom" && !hasCustomizedSessions) {
+      setSelectedSessionIds(storedSessionIds);
+      setHasCustomizedSessions(true);
+    }
+  };
+
+  const handleToggleSessionId = (sessionId: string) => {
+    setHasCustomizedSessions(true);
+    setSelectedSessionIds((prev) => {
+      const pruned = prev.filter((id) => storedSessionIdSet.has(id));
+      if (pruned.includes(sessionId)) {
+        return pruned.filter((id) => id !== sessionId);
+      }
+      return [...pruned, sessionId];
+    });
+  };
+
+  const handleSelectAllSessions = () => {
+    setHasCustomizedSessions(true);
+    setSelectedSessionIds(storedSessionIds);
+  };
+
+  const handleExcludeDemoSessions = () => {
+    setHasCustomizedSessions(true);
+    setSelectedSessionIds(storedSessionIds.filter((id) => id !== FIXTURE_DEMO_SESSION_ID));
+  };
+
+  const handleSelectCurrentSessionOnly = () => {
+    if (!selectedSessionId || !storedSessionIdSet.has(selectedSessionId)) return;
+    setHasCustomizedSessions(true);
+    setSelectedSessionIds([selectedSessionId]);
+  };
 
   useEffect(() => {
     formatRef.current = format;
@@ -356,6 +431,185 @@ export function ReportsPage({
             })}
           </div>
 
+          {showSessionPicker && (
+            <div
+              data-testid="export-session-scope-section"
+              className="space-y-3 rounded-xl p-3.5"
+              style={{
+                backgroundColor: "var(--bg-root)",
+                border: "1px solid var(--border)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium" style={{ color: "var(--text-2)" }}>
+                  Escopo das sessões
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="Escopo das sessões"
+                  className="flex flex-wrap gap-2"
+                >
+                  {SESSION_SCOPE_OPTIONS.map((opt, idx) => {
+                    const selected = sessionScopeMode === opt.mode;
+                    return (
+                      <button
+                        key={opt.mode}
+                        ref={(el) => {
+                          sessionScopeRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        tabIndex={selected ? 0 : -1}
+                        disabled={busyAction}
+                        onClick={() => handleChangeSessionScopeMode(opt.mode)}
+                        onKeyDown={(e) =>
+                          handleRovingKeyDown(e, {
+                            items: SESSION_SCOPE_OPTIONS,
+                            currentIndex: idx,
+                            orientation: "both",
+                            onSelect: (nextOpt) => handleChangeSessionScopeMode(nextOpt.mode),
+                            itemRefs: sessionScopeRefs,
+                          })
+                        }
+                        className="rounded-lg px-3 py-1.5 text-xs font-medium"
+                        style={{
+                          backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-surface-2)",
+                          color: selected ? "var(--text-1)" : "var(--text-2)",
+                          border: selected
+                            ? "1px solid var(--accent)"
+                            : "1px solid var(--border-control)",
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {sessionScopeMode === "custom" && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className="font-mono-tabular text-[11px]"
+                      data-testid="export-session-selection-count"
+                      style={{ color: "var(--text-3)" }}
+                    >
+                      {effectiveSelectedSessionIds.length} de {storedSessions.length} sessão(ões)
+                      selecionada(s)
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={handleSelectAllSessions}
+                        className="btn-secondary rounded-lg px-2.5 py-1 text-[11px]"
+                      >
+                        Selecionar todas
+                      </button>
+                      {hasDemoSession && (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={handleExcludeDemoSessions}
+                          className="btn-secondary rounded-lg px-2.5 py-1 text-[11px]"
+                        >
+                          Excluir demo
+                        </button>
+                      )}
+                      {hasValidSelectedSession && (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={handleSelectCurrentSessionOnly}
+                          className="btn-secondary rounded-lg px-2.5 py-1 text-[11px]"
+                        >
+                          Apenas sessão exibida
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label="Sessões incluídas na exportação"
+                    className="max-h-44 space-y-1.5 overflow-y-auto pr-1"
+                  >
+                    {storedSessions.map((session, idx) => {
+                      const checked = effectiveSelectedSessionIds.includes(session.id);
+                      const isDemo = session.id === FIXTURE_DEMO_SESSION_ID;
+                      const isCurrent = session.id === selectedSessionId;
+                      return (
+                        <label
+                          key={session.id}
+                          className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs"
+                          style={{
+                            backgroundColor: checked ? "var(--bg-surface-2)" : "var(--bg-surface)",
+                            border: checked
+                              ? "1px solid var(--border-control)"
+                              : "1px solid var(--border)",
+                            color: "var(--text-1)",
+                          }}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={busyAction}
+                              onChange={() => handleToggleSessionId(session.id)}
+                              data-testid={`export-session-checkbox-${session.id}`}
+                              className="h-3.5 w-3.5 shrink-0 accent-[#6C8CFF]"
+                            />
+                            <span className="font-mono-tabular truncate">
+                              {formatSessionOptionLabel(session, idx === 0, FIXTURE_DEMO_SESSION_ID)}
+                            </span>
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {isCurrent && (
+                              <span
+                                className="font-mono-tabular rounded-full px-2 py-0.5 text-[10px]"
+                                style={{
+                                  backgroundColor: "var(--warn-soft)",
+                                  color: "var(--warn)",
+                                }}
+                              >
+                                Exibida
+                              </span>
+                            )}
+                            {isDemo && (
+                              <span
+                                className="font-mono-tabular rounded-full px-2 py-0.5 text-[10px]"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                Demo
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {isCustomSelectionEmpty && (
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      data-testid="export-session-empty-hint"
+                      className="text-[11px]"
+                      style={{ color: "var(--warn)" }}
+                    >
+                      Selecione ao menos uma sessão para gerar o preview de exportação.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="export-destination-input"
@@ -426,8 +680,19 @@ export function ReportsPage({
 
             <button
               type="button"
-              disabled={busyAction || !destination.trim()}
-              onClick={() => void onGeneratePreview(format, destination.trim(), includePlans)}
+              disabled={busyAction || !destination.trim() || isCustomSelectionEmpty}
+              onClick={() => {
+                const sessionIdsToExport =
+                  includePlans || sessionScopeMode === "all"
+                    ? null
+                    : effectiveSelectedSessionIds;
+                void onGeneratePreview(
+                  format,
+                  destination.trim(),
+                  includePlans,
+                  sessionIdsToExport,
+                );
+              }}
               className="btn-primary rounded-lg px-4 py-2 text-xs"
             >
               Gerar preview de exportação
