@@ -136,6 +136,8 @@ export default function App() {
   const [kpis, setKpis] = useState<WeeklyReportKpisDto>(INITIAL_KPIS);
   const [activeExportPreview, setActiveExportPreview] = useState<ExportPreviewDto | null>(null);
   const [activeExportReceipt, setActiveExportReceipt] = useState<ExportReceiptDto | null>(null);
+  const exportPreviewSeqRef = useRef(0);
+  const inFlightExportPreviewSeqRef = useRef<number | null>(null);
   const [reportsIncludePlans, setReportsIncludePlans] = useState(false);
   const [settings, setSettings] = useState<SettingsDto | null>(null);
   const [hydrating, setHydrating] = useState(true);
@@ -180,9 +182,15 @@ export default function App() {
     setActiveScreen(screen);
   }, []);
 
+  const handleInvalidateExportPreview = useCallback(() => {
+    exportPreviewSeqRef.current += 1;
+    setActiveExportPreview(null);
+  }, []);
+
   const handleOpenPlansExport = useCallback(() => {
     userNavigatedRef.current = true;
     setReportsIncludePlans(true);
+    exportPreviewSeqRef.current += 1;
     setActiveExportPreview(null);
     setActiveExportReceipt(null);
     setActiveScreen("reports");
@@ -394,6 +402,8 @@ export default function App() {
   const handleLoadDemo = useCallback(async () => {
     setBusyAction(true);
     dismissError();
+    exportPreviewSeqRef.current += 1;
+    setActiveExportPreview(null);
     try {
       const nextSummary = await activityLoadFixtureDemo();
       const demoSessionId = nextSummary.session_id;
@@ -549,6 +559,7 @@ export default function App() {
   );
 
   const handleDataChanged = useCallback(async () => {
+    exportPreviewSeqRef.current += 1;
     setActiveExportPreview(null);
     setActiveExportReceipt(null);
     setTrials([]);
@@ -569,19 +580,18 @@ export default function App() {
     }
   }, [refreshAll, reportActionError]);
 
-  const handleClearExportPreview = useCallback(() => {
-    setActiveExportPreview(null);
-  }, []);
-
   const handleGenerateExportPreview = useCallback(
     async (
       format: ExportFormat,
       destination: string,
       includePlans: boolean,
-      sessionIds?: string[],
+      sessionIds?: string[] | null,
     ) => {
+      const requestSeq = ++exportPreviewSeqRef.current;
+      inFlightExportPreviewSeqRef.current = requestSeq;
       setBusyAction(true);
       dismissError();
+      setActiveExportPreview(null);
       setActiveExportReceipt(null);
       try {
         const nextPreview = await exportPreview({
@@ -590,11 +600,20 @@ export default function App() {
           includePlans,
           sessionIds: includePlans ? null : (sessionIds ?? null),
         });
+        if (exportPreviewSeqRef.current !== requestSeq) {
+          return;
+        }
         setActiveExportPreview(nextPreview);
       } catch (err) {
+        if (exportPreviewSeqRef.current !== requestSeq) {
+          return;
+        }
         reportActionError(err);
       } finally {
-        setBusyAction(false);
+        if (inFlightExportPreviewSeqRef.current === requestSeq) {
+          inFlightExportPreviewSeqRef.current = null;
+          setBusyAction(false);
+        }
       }
     },
     [dismissError, reportActionError],
@@ -602,6 +621,7 @@ export default function App() {
 
   const handleConfirmExport = useCallback(
     async (previewId: string) => {
+      exportPreviewSeqRef.current += 1;
       setBusyAction(true);
       dismissError();
       try {
@@ -902,13 +922,14 @@ export default function App() {
             key={reportsIncludePlans ? "plans" : "sessions"}
             kpis={kpis}
             storedSessions={storedSessions}
+            selectedSessionId={selectedSessionId}
             exportPreview={activeExportPreview}
             exportReceipt={activeExportReceipt}
             defaultIncludePlans={reportsIncludePlans}
             busyAction={busyAction}
             onGeneratePreview={handleGenerateExportPreview}
+            onInvalidatePreview={handleInvalidateExportPreview}
             onConfirmExport={handleConfirmExport}
-            onClearPreview={handleClearExportPreview}
             onLoadDemo={() => void handleLoadDemo()}
           />
         )}
