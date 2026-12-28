@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { formatOpportunityStatusLabel, formatVerdictLabel } from "./components/format";
+import { FIXTURE_DEMO_SESSION_ID } from "./components/SessionSwitcher";
 import { coalesceTimelineBlocks, findIntervalAtTimestamp } from "./components/timeline";
 import { setIpcTransport } from "./ipc/client";
 import { createMockIpcTransport } from "./ipc/mockRuntime";
@@ -902,5 +903,423 @@ describe("Bundled Active Insights — A11y, Idle Timeout & Session Switcher", ()
     expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 2 de 3");
     fireEvent.change(screen.getByTestId("activity-app-filter"), { target: { value: "code" } });
     expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 1 de 2");
+  });
+
+  it("permite exportar todas as sessões (sessionIds=null), escolher subconjunto, excluir demo e bloqueia seleção vazia na ReportsPage", async () => {
+    const sessionA = "00000000-0000-4000-8000-0000000000a1";
+    const sessionB = "00000000-0000-4000-8000-0000000000b2";
+    const mock = createMockIpcTransport({
+      preloadFixture: true,
+      seedSessions: [
+        {
+          session: {
+            id: sessionA,
+            started_at: "2026-12-21T09:00:00Z",
+            ended_at: "2026-12-21T09:30:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "int-exp-a1",
+              session_id: sessionA,
+              app_id: "mock-code",
+              app_key: "code",
+              app_label: "VS Code",
+              start_ms: 0,
+              end_ms: 120_000,
+              duration_ms: 120_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+        },
+        {
+          session: {
+            id: sessionB,
+            started_at: "2026-12-22T14:00:00Z",
+            ended_at: "2026-12-22T14:45:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "int-exp-b1",
+              session_id: sessionB,
+              app_id: "mock-obsidian",
+              app_key: "obsidian",
+              app_label: "Obsidian",
+              start_ms: 0,
+              end_ms: 180_000,
+              duration_ms: 180_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+        },
+      ],
+    });
+
+    // mockRuntime deve rejeitar array explícito vazio com INVALID_INPUT
+    await expect(
+      mock.invoke("export_preview", {
+        format: "json",
+        destination: "C:\\Users\\Public\\Documents\\vazio.json",
+        includePlans: false,
+        sessionIds: [],
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    const exportCalls: Array<Record<string, unknown>> = [];
+    setIpcTransport({
+      invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+        if (command === "export_preview" && args) {
+          exportCalls.push(args);
+        }
+        return mock.invoke<T>(command, args);
+      },
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Relatórios/ }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("export-session-scope-section")).toBeTruthy();
+    });
+
+    // 1. Padrão: "Todas as sessões" envia sessionIds: null e inclui todas as 3 sessões
+    const allRadio = screen.getByRole("radio", { name: "Todas as sessões" });
+    const customRadio = screen.getByRole("radio", { name: "Selecionar sessões" });
+    expect(allRadio.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: ".json" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+
+    await waitFor(() => {
+      expect(exportCalls).toHaveLength(1);
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+    });
+    expect(exportCalls[0].sessionIds).toBeNull();
+    expect(screen.getByText(/3 registro\(s\)/)).toBeTruthy();
+
+    // 2. Selecionar sessões + ação rápida "Excluir demo" envia apenas as sessões reais
+    fireEvent.click(customRadio);
+    expect(customRadio.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("export-session-selection-count").textContent).toContain(
+      "3 de 3 sessão(ões)",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Excluir demo" }));
+    expect(screen.getByTestId("export-session-selection-count").textContent).toContain(
+      "2 de 3 sessão(ões)",
+    );
+    expect(
+      (screen.getByTestId(`export-session-checkbox-${FIXTURE_DEMO_SESSION_ID}`) as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(exportCalls).toHaveLength(2);
+      expect(screen.getByText(/2 registro\(s\)/)).toBeTruthy();
+    });
+    expect(exportCalls[1].sessionIds).toEqual([sessionB, sessionA]);
+
+    // 3. Desmarcar todas as sessões desabilita o botão e exibe dica clara
+    fireEvent.click(screen.getByTestId(`export-session-checkbox-${sessionA}`));
+    fireEvent.click(screen.getByTestId(`export-session-checkbox-${sessionB}`));
+
+    const previewBtn = screen.getByRole("button", {
+      name: "Gerar preview de exportação",
+    }) as HTMLButtonElement;
+    expect(previewBtn.disabled).toBe(true);
+    expect(screen.getByTestId("export-session-empty-hint").textContent).toContain(
+      "Selecione ao menos uma sessão",
+    );
+
+    // 4. Alternar para "Planos revisáveis (.md)" oculta o seletor de sessões
+    fireEvent.click(screen.getByRole("radio", { name: "Planos revisáveis (.md)" }));
+    expect(screen.queryByTestId("export-session-scope-section")).toBeNull();
+    expect(previewBtn.disabled).toBe(false);
+  });
+
+  it("remove IDs obsoletos da seleção de sessões na ReportsPage quando storedSessions é atualizado", () => {
+    const onGeneratePreview = vi.fn(async () => {});
+    const session1 = {
+      id: "00000000-0000-4000-8000-0000000000c1",
+      started_at: "2026-12-22T10:00:00Z",
+      ended_at: "2026-12-22T10:30:00Z",
+      state: "OFF",
+    };
+    const session2 = {
+      id: "00000000-0000-4000-8000-0000000000c2",
+      started_at: "2026-12-21T10:00:00Z",
+      ended_at: "2026-12-21T10:30:00Z",
+      state: "OFF",
+    };
+
+    const { rerender } = render(
+      <ReportsPage
+        kpis={EMPTY_KPIS}
+        storedSessions={[session1, session2]}
+        selectedSessionId={session2.id}
+        exportPreview={null}
+        exportReceipt={null}
+        busyAction={false}
+        onGeneratePreview={onGeneratePreview}
+        onConfirmExport={vi.fn(async () => {})}
+        onLoadDemo={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: "Selecionar sessões" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apenas sessão exibida" }));
+    expect(screen.getByTestId("export-session-selection-count").textContent).toContain(
+      "1 de 2 sessão(ões)",
+    );
+
+    // Simula exclusão da session2: seleção deve podar ID obsoleto e desabilitar preview
+    rerender(
+      <ReportsPage
+        kpis={EMPTY_KPIS}
+        storedSessions={[session1]}
+        selectedSessionId={null}
+        exportPreview={null}
+        exportReceipt={null}
+        busyAction={false}
+        onGeneratePreview={onGeneratePreview}
+        onConfirmExport={vi.fn(async () => {})}
+        onLoadDemo={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("export-session-selection-count").textContent).toContain(
+      "0 de 1 sessão(ões)",
+    );
+    const previewBtn = screen.getByRole("button", {
+      name: "Gerar preview de exportação",
+    }) as HTMLButtonElement;
+    expect(previewBtn.disabled).toBe(true);
+    expect(screen.getByTestId("export-session-empty-hint")).toBeTruthy();
+  });
+
+  it("invalida a prévia gerada ao mudar escopo, desmarcar sessões ou alterar parâmetros de exportação na ReportsPage", async () => {
+    const sessionA = "00000000-0000-4000-8000-0000000000d1";
+    const sessionB = "00000000-0000-4000-8000-0000000000d2";
+    const mock = createMockIpcTransport({
+      preloadFixture: true,
+      seedSessions: [
+        {
+          session: {
+            id: sessionA,
+            started_at: "2026-12-21T09:00:00Z",
+            ended_at: "2026-12-21T09:30:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "int-inv-a1",
+              session_id: sessionA,
+              app_id: "mock-code",
+              app_key: "code",
+              app_label: "VS Code",
+              start_ms: 0,
+              end_ms: 120_000,
+              duration_ms: 120_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+        },
+        {
+          session: {
+            id: sessionB,
+            started_at: "2026-12-22T14:00:00Z",
+            ended_at: "2026-12-22T14:45:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "int-inv-b1",
+              session_id: sessionB,
+              app_id: "mock-obsidian",
+              app_key: "obsidian",
+              app_label: "Obsidian",
+              start_ms: 0,
+              end_ms: 180_000,
+              duration_ms: 180_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+        },
+      ],
+    });
+    setIpcTransport(mock);
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Relatórios/ }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("export-session-scope-section")).toBeTruthy();
+    });
+
+    // 1. Gera prévia com "Todas as sessões" -> mudar escopo para "Selecionar sessões" deve invalidar a prévia
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Confirmar exportação" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("radio", { name: "Selecionar sessões" }));
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirmar exportação" })).toBeNull();
+
+    // 2. Gera prévia com todas marcadas -> desmarcar uma sessão invalida imediatamente a prévia
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId(`export-session-checkbox-${sessionA}`));
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirmar exportação" })).toBeNull();
+
+    // 3. Gera prévia novamente -> ação rápida "Excluir demo" invalida a prévia
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Excluir demo" }));
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+
+    // 4. Gera prévia -> alterar formato ou destino invalida a prévia
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: ".csv" }));
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByTestId("export-destination-input"), {
+      target: { value: "C:\\Users\\Public\\Documents\\novo-relatorio.csv" },
+    });
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+  });
+
+  it("descarta a resposta de uma prévia em andamento pedida antes da mudança de escopo ou seleção", async () => {
+    const sessionA = "00000000-0000-4000-8000-0000000000e1";
+    const sessionB = "00000000-0000-4000-8000-0000000000e2";
+    const mock = createMockIpcTransport({
+      preloadFixture: true,
+      seedSessions: [
+        {
+          session: {
+            id: sessionA,
+            started_at: "2026-12-21T09:00:00Z",
+            ended_at: "2026-12-21T09:30:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "int-race-a1",
+              session_id: sessionA,
+              app_id: "mock-code",
+              app_key: "code",
+              app_label: "VS Code",
+              start_ms: 0,
+              end_ms: 120_000,
+              duration_ms: 120_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+        },
+        {
+          session: {
+            id: sessionB,
+            started_at: "2026-12-22T14:00:00Z",
+            ended_at: "2026-12-22T14:45:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "int-race-b1",
+              session_id: sessionB,
+              app_id: "mock-obsidian",
+              app_key: "obsidian",
+              app_label: "Obsidian",
+              start_ms: 0,
+              end_ms: 180_000,
+              duration_ms: 180_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+        },
+      ],
+    });
+
+    let resolveFirstPreview: (() => void) | null = null;
+    let previewCallCount = 0;
+
+    setIpcTransport({
+      invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+        if (command === "export_preview") {
+          previewCallCount += 1;
+          if (previewCallCount === 1) {
+            return new Promise<T>((resolve, reject) => {
+              resolveFirstPreview = () => {
+                void mock.invoke<T>(command, args).then(resolve, reject);
+              };
+            });
+          }
+        }
+        return mock.invoke<T>(command, args);
+      },
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Relatórios/ }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("export-session-scope-section")).toBeTruthy();
+    });
+
+    // Inicia geração de prévia com "Todas as sessões" (em andamento / pendente)
+    const previewBtn = screen.getByRole("button", {
+      name: "Gerar preview de exportação",
+    }) as HTMLButtonElement;
+    fireEvent.click(previewBtn);
+
+    await waitFor(() => {
+      expect(previewCallCount).toBe(1);
+      expect(previewBtn.disabled).toBe(true);
+    });
+
+    // Antes de a prévia responder, o usuário muda o escopo e exclui a sessão demo
+    fireEvent.click(screen.getByRole("radio", { name: "Selecionar sessões" }));
+    fireEvent.click(screen.getByRole("button", { name: "Excluir demo" }));
+
+    // Agora a resposta obsoleta da 1ª chamada chega: deve ser descartada e busyAction deve liberar
+    resolveFirstPreview!();
+    await waitFor(() => {
+      expect(previewBtn.disabled).toBe(false);
+    });
+    expect(screen.queryByTestId("export-preview-sha256")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirmar exportação" })).toBeNull();
+
+    // Gerar nova prévia com a seleção atualizada funciona e mostra apenas 2 sessões
+    fireEvent.click(previewBtn);
+    await waitFor(() => {
+      expect(previewCallCount).toBe(2);
+      expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
+      expect(screen.getByText(/2 registro\(s\)/)).toBeTruthy();
+    });
   });
 });
