@@ -52,6 +52,14 @@ const FILTER_TABS: Array<{ id: StateFilter; label: string }> = [
   { id: "unobserved", label: "Não observado" },
 ];
 
+const MIN_DURATION_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: "Qualquer duração" },
+  { value: 5_000, label: "≥ 5s" },
+  { value: 15_000, label: "≥ 15s" },
+  { value: 60_000, label: "≥ 60s" },
+  { value: 300_000, label: "≥ 5m" },
+];
+
 const SwimlaneBlocks = memo(function SwimlaneBlocks({
   blocks,
   bounds,
@@ -102,17 +110,16 @@ const SwimlaneBlocks = memo(function SwimlaneBlocks({
 
 const ActivitySwimlanesSection = memo(function ActivitySwimlanesSection({
   intervals,
+  bounds,
+  hasActiveFilters,
+  onResetFilters,
 }: {
   intervals: IntervalDto[];
+  bounds: TimelineBounds;
+  hasActiveFilters: boolean;
+  onResetFilters: () => void;
 }) {
   const [scrubberMs, setScrubberMs] = useState<number>(0);
-
-  const bounds = useMemo<TimelineBounds>(() => {
-    if (intervals.length === 0) return { min: 0, max: 1, span: 1 };
-    const min = intervals[0].start_ms;
-    const max = intervals[intervals.length - 1].end_ms;
-    return { min, max, span: Math.max(1, max - min) };
-  }, [intervals]);
 
   const clampedScrubber = Math.min(bounds.max, Math.max(bounds.min, scrubberMs || bounds.min));
 
@@ -191,64 +198,91 @@ const ActivitySwimlanesSection = memo(function ActivitySwimlanesSection({
         )}
       </div>
 
-      <div className="space-y-2.5">
-        {lanes.map((lane) => (
-          <div
-            key={lane.key}
-            data-lane-kind={lane.kind}
-            className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12 sm:gap-3"
-          >
-            <div
-              className="truncate text-xs font-medium sm:col-span-3"
-              style={{
-                color:
-                  lane.kind === "unobserved"
-                    ? "var(--text-3)"
-                    : lane.kind === "idle"
-                      ? "var(--warn)"
-                      : "var(--text-1)",
-              }}
+      {lanes.length === 0 ? (
+        <div
+          data-testid="activity-swimlanes-empty"
+          className="rounded-xl px-4 py-6 text-center"
+          style={{ backgroundColor: "var(--bg-root)", border: "1px dashed var(--border-strong)" }}
+        >
+          <p className="text-xs font-medium" style={{ color: "var(--text-1)" }}>
+            Nenhum intervalo corresponde aos filtros ativos.
+          </p>
+          <p className="mt-1 text-xs" style={{ color: "var(--text-2)" }}>
+            Ajuste o estado, aplicativo ou duração mínima para visualizar as swimlanes.
+          </p>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={onResetFilters}
+              className="btn-secondary mt-3 rounded-lg px-3 py-1.5 text-xs"
             >
-              {lane.label}
-            </div>
-            <div
-              className="relative h-7 overflow-hidden rounded-md sm:col-span-9"
-              style={{ backgroundColor: "var(--bg-root)", border: "1px solid var(--border)" }}
-            >
-              <SwimlaneBlocks blocks={lane.blocks} bounds={bounds} />
-              {/* Marcador do scrubber */}
+              Limpar filtros
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="space-y-2.5">
+            {lanes.map((lane) => (
               <div
-                aria-hidden="true"
-                className="pointer-events-none absolute top-0 bottom-0 w-px"
-                style={{
-                  left: scrubberLeftPct,
-                  backgroundColor: "var(--text-1)",
-                  opacity: 0.75,
-                }}
-              />
-            </div>
+                key={lane.key}
+                data-lane-kind={lane.kind}
+                data-lane-key={lane.key}
+                className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12 sm:gap-3"
+              >
+                <div
+                  className="truncate text-xs font-medium sm:col-span-3"
+                  style={{
+                    color:
+                      lane.kind === "unobserved"
+                        ? "var(--text-3)"
+                        : lane.kind === "idle"
+                          ? "var(--warn)"
+                          : "var(--text-1)",
+                  }}
+                >
+                  {lane.label}
+                </div>
+                <div
+                  className="relative h-7 overflow-hidden rounded-md sm:col-span-9"
+                  style={{ backgroundColor: "var(--bg-root)", border: "1px solid var(--border)" }}
+                >
+                  <SwimlaneBlocks blocks={lane.blocks} bounds={bounds} />
+                  {/* Marcador do scrubber */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 bottom-0 w-px"
+                    style={{
+                      left: scrubberLeftPct,
+                      backgroundColor: "var(--text-1)",
+                      opacity: 0.75,
+                    }}
+                  />
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
 
-      <div className="mt-4 flex items-center gap-3">
-        <span className="font-mono-tabular text-[11px]" style={{ color: "var(--text-3)" }}>
-          {formatOffsetClock(bounds.min)}
-        </span>
-        <input
-          type="range"
-          aria-label="Scrubber da linha do tempo"
-          min={bounds.min}
-          max={bounds.max}
-          step={1000}
-          value={clampedScrubber}
-          onChange={(e) => setScrubberMs(Number(e.target.value))}
-          className="flex-1 accent-[#6C8CFF]"
-        />
-        <span className="font-mono-tabular text-[11px]" style={{ color: "var(--text-3)" }}>
-          {formatOffsetClock(bounds.max)}
-        </span>
-      </div>
+          <div className="mt-4 flex items-center gap-3">
+            <span className="font-mono-tabular text-[11px]" style={{ color: "var(--text-3)" }}>
+              {formatOffsetClock(bounds.min)}
+            </span>
+            <input
+              type="range"
+              aria-label="Scrubber da linha do tempo"
+              min={bounds.min}
+              max={bounds.max}
+              step={1000}
+              value={clampedScrubber}
+              onChange={(e) => setScrubberMs(Number(e.target.value))}
+              className="flex-1 accent-[#6C8CFF]"
+            />
+            <span className="font-mono-tabular text-[11px]" style={{ color: "var(--text-3)" }}>
+              {formatOffsetClock(bounds.max)}
+            </span>
+          </div>
+        </>
+      )}
 
       <div className="mt-3 flex flex-wrap gap-4 text-[11px]" style={{ color: "var(--text-2)" }}>
         <span className="inline-flex items-center gap-1.5">
@@ -274,31 +308,28 @@ const ActivitySwimlanesSection = memo(function ActivitySwimlanesSection({
 const ActivityIntervalTable = memo(function ActivityIntervalTable({
   intervals,
   filter,
+  filterResetKey,
 }: {
   intervals: IntervalDto[];
   filter: StateFilter;
+  filterResetKey: string;
 }) {
   const [page, setPage] = useState(0);
 
   useEffect(() => {
     setPage(0);
-  }, [filter, intervals]);
+  }, [filterResetKey, intervals]);
 
-  const filteredIntervals = useMemo(() => {
-    if (filter === "all") return intervals;
-    return intervals.filter((i) => i.state === filter);
-  }, [filter, intervals]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredIntervals.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(intervals.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
 
   const pageIntervals = useMemo(() => {
     const start = safePage * PAGE_SIZE;
-    return filteredIntervals.slice(start, start + PAGE_SIZE);
-  }, [filteredIntervals, safePage]);
+    return intervals.slice(start, start + PAGE_SIZE);
+  }, [intervals, safePage]);
 
-  const rangeStart = filteredIntervals.length === 0 ? 0 : safePage * PAGE_SIZE + 1;
-  const rangeEnd = Math.min(filteredIntervals.length, (safePage + 1) * PAGE_SIZE);
+  const rangeStart = intervals.length === 0 ? 0 : safePage * PAGE_SIZE + 1;
+  const rangeEnd = Math.min(intervals.length, (safePage + 1) * PAGE_SIZE);
 
   return (
     <section
@@ -312,7 +343,7 @@ const ActivityIntervalTable = memo(function ActivityIntervalTable({
         style={{ borderBottom: "1px solid var(--border)" }}
       >
         <h2 className="font-display text-sm font-semibold" style={{ color: "var(--text-1)" }}>
-          Intervalos registrados ({filteredIntervals.length})
+          Intervalos registrados ({intervals.length})
         </h2>
 
         {totalPages > 1 && (
@@ -361,55 +392,68 @@ const ActivityIntervalTable = memo(function ActivityIntervalTable({
             </tr>
           </thead>
           <tbody>
-            {pageIntervals.map((interval) => (
-              <tr
-                key={interval.id}
-                style={{ borderBottom: "1px solid var(--border)", color: "var(--text-1)" }}
-              >
-                <td className="font-mono-tabular px-4 py-2.5" style={{ color: "var(--text-2)" }}>
-                  {formatOffsetClock(interval.start_ms)}
-                </td>
-                <td className="font-mono-tabular px-4 py-2.5" style={{ color: "var(--text-2)" }}>
-                  {formatOffsetClock(interval.end_ms)}
-                </td>
-                <td className="font-mono-tabular px-4 py-2.5">
-                  {formatDurationMs(interval.duration_ms)}
-                </td>
+            {pageIntervals.length === 0 ? (
+              <tr>
                 <td
-                  className="px-4 py-2.5 font-medium"
-                  style={{
-                    color:
-                      interval.state === "unobserved"
-                        ? "var(--text-3)"
-                        : interval.state === "idle"
-                          ? "var(--warn)"
-                          : "var(--text-1)",
-                  }}
+                  colSpan={6}
+                  data-testid="activity-table-empty"
+                  className="px-4 py-6 text-center text-xs"
+                  style={{ color: "var(--text-2)" }}
                 >
-                  {interval.state === "unobserved"
-                    ? "Intervalo não observado"
-                    : interval.state === "idle"
-                      ? interval.app_label ?? "Ocioso"
-                      : interval.app_label ?? "—"}
-                </td>
-                <td
-                  className="px-4 py-2.5"
-                  style={{
-                    color:
-                      interval.state === "active"
-                        ? "var(--ok)"
-                        : interval.state === "idle"
-                          ? "var(--warn)"
-                          : "var(--text-2)",
-                  }}
-                >
-                  {activityStateLabel(interval.state)}
-                </td>
-                <td className="px-4 py-2.5" style={{ color: "var(--text-2)" }}>
-                  {qualityLabel(interval.quality)}
+                  Nenhum intervalo corresponde aos filtros ativos.
                 </td>
               </tr>
-            ))}
+            ) : (
+              pageIntervals.map((interval) => (
+                <tr
+                  key={interval.id}
+                  style={{ borderBottom: "1px solid var(--border)", color: "var(--text-1)" }}
+                >
+                  <td className="font-mono-tabular px-4 py-2.5" style={{ color: "var(--text-2)" }}>
+                    {formatOffsetClock(interval.start_ms)}
+                  </td>
+                  <td className="font-mono-tabular px-4 py-2.5" style={{ color: "var(--text-2)" }}>
+                    {formatOffsetClock(interval.end_ms)}
+                  </td>
+                  <td className="font-mono-tabular px-4 py-2.5">
+                    {formatDurationMs(interval.duration_ms)}
+                  </td>
+                  <td
+                    className="px-4 py-2.5 font-medium"
+                    style={{
+                      color:
+                        interval.state === "unobserved"
+                          ? "var(--text-3)"
+                          : interval.state === "idle"
+                            ? "var(--warn)"
+                            : "var(--text-1)",
+                    }}
+                  >
+                    {interval.state === "unobserved"
+                      ? "Intervalo não observado"
+                      : interval.state === "idle"
+                        ? interval.app_label ?? "Ocioso"
+                        : interval.app_label ?? "—"}
+                  </td>
+                  <td
+                    className="px-4 py-2.5"
+                    style={{
+                      color:
+                        interval.state === "active"
+                          ? "var(--ok)"
+                          : interval.state === "idle"
+                            ? "var(--warn)"
+                            : "var(--text-2)",
+                    }}
+                  >
+                    {activityStateLabel(interval.state)}
+                  </td>
+                  <td className="px-4 py-2.5" style={{ color: "var(--text-2)" }}>
+                    {qualityLabel(interval.quality)}
+                  </td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -427,7 +471,59 @@ export const ActivityPage = memo(function ActivityPage({
   onSelectSession,
 }: ActivityPageProps) {
   const [filter, setFilter] = useState<StateFilter>("all");
+  const [selectedAppKey, setSelectedAppKey] = useState<string>("all");
+  const [minDurationMs, setMinDurationMs] = useState<number>(0);
   const filterTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const appOptions = useMemo<Array<{ key: string; label: string }>>(() => {
+    const byKey = new Map<string, string>();
+    for (const item of intervals) {
+      if (!item.app_key) continue;
+      const existing = byKey.get(item.app_key);
+      if (!existing || (item.app_label && existing !== item.app_label)) {
+        byKey.set(item.app_key, item.app_label ?? friendlyAppMeta(item.app_key).label);
+      }
+    }
+    return Array.from(byKey.entries())
+      .map(([key, label]) => ({ key, label }))
+      .sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
+  }, [intervals]);
+
+  const effectiveAppKey = useMemo(() => {
+    if (selectedAppKey === "all") return "all";
+    return appOptions.some((opt) => opt.key === selectedAppKey) ? selectedAppKey : "all";
+  }, [appOptions, selectedAppKey]);
+
+  useEffect(() => {
+    if (selectedAppKey !== "all" && effectiveAppKey === "all") {
+      setSelectedAppKey("all");
+    }
+  }, [effectiveAppKey, selectedAppKey]);
+
+  const sessionBounds = useMemo<TimelineBounds>(() => {
+    if (intervals.length === 0) return { min: 0, max: 1, span: 1 };
+    const min = intervals[0].start_ms;
+    const max = intervals[intervals.length - 1].end_ms;
+    return { min, max, span: Math.max(1, max - min) };
+  }, [intervals]);
+
+  const filteredIntervals = useMemo(() => {
+    return intervals.filter((item) => {
+      if (filter !== "all" && item.state !== filter) return false;
+      if (effectiveAppKey !== "all" && item.app_key !== effectiveAppKey) return false;
+      if (item.duration_ms < minDurationMs) return false;
+      return true;
+    });
+  }, [effectiveAppKey, filter, intervals, minDurationMs]);
+
+  const hasActiveFilters = filter !== "all" || effectiveAppKey !== "all" || minDurationMs > 0;
+  const filterResetKey = `${filter}|${effectiveAppKey}|${minDurationMs}`;
+
+  const handleResetFilters = () => {
+    setFilter("all");
+    setSelectedAppKey("all");
+    setMinDurationMs(0);
+  };
 
   return (
     <div className="space-y-5">
@@ -444,56 +540,9 @@ export const ActivityPage = memo(function ActivityPage({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            role="tablist"
-            aria-label="Filtrar intervalos por estado"
-            className="inline-flex rounded-lg p-1"
-            style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-control)" }}
-          >
-            {FILTER_TABS.map((opt, idx) => {
-              const selected = filter === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  ref={(el) => {
-                    filterTabRefs.current[idx] = el;
-                  }}
-                  id={`activity-tab-${opt.id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  aria-controls="activity-intervals-panel"
-                  tabIndex={selected ? 0 : -1}
-                  onClick={() => setFilter(opt.id)}
-                  onKeyDown={(e) =>
-                    handleRovingKeyDown(e, {
-                      items: FILTER_TABS,
-                      currentIndex: idx,
-                      orientation: "horizontal",
-                      onSelect: (nextOpt) => setFilter(nextOpt.id),
-                      itemRefs: filterTabRefs,
-                    })
-                  }
-                  className="min-h-[28px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors"
-                  style={{
-                    backgroundColor: selected ? "var(--bg-surface-2)" : "transparent",
-                    color: selected ? "var(--text-1)" : "var(--text-2)",
-                    border: selected
-                      ? "1px solid var(--border-control)"
-                      : "1px solid transparent",
-                  }}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <button type="button" disabled={busyAction} onClick={onLoadDemo} className="btn-secondary rounded-lg px-3 py-1.5 text-xs">
-            {intervals.length > 0 ? "Recarregar demo" : "Carregar demonstração"}
-          </button>
-        </div>
+        <button type="button" disabled={busyAction} onClick={onLoadDemo} className="btn-secondary rounded-lg px-3 py-1.5 text-xs">
+          {intervals.length > 0 ? "Recarregar demo" : "Carregar demonstração"}
+        </button>
       </header>
 
       {onSelectSession && storedSessions.length > 0 && (
@@ -520,6 +569,109 @@ export const ActivityPage = memo(function ActivityPage({
         </div>
       )}
 
+      <section
+        aria-label="Filtros da linha do tempo"
+        className="mica-panel flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5"
+      >
+        <div
+          role="tablist"
+          aria-label="Filtrar intervalos por estado"
+          className="inline-flex flex-wrap rounded-lg p-1"
+          style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-control)" }}
+        >
+          {FILTER_TABS.map((opt, idx) => {
+            const selected = filter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                ref={(el) => {
+                  filterTabRefs.current[idx] = el;
+                }}
+                id={`activity-tab-${opt.id}`}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls="activity-intervals-panel"
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setFilter(opt.id)}
+                onKeyDown={(e) =>
+                  handleRovingKeyDown(e, {
+                    items: FILTER_TABS,
+                    currentIndex: idx,
+                    orientation: "horizontal",
+                    onSelect: (nextOpt) => setFilter(nextOpt.id),
+                    itemRefs: filterTabRefs,
+                  })
+                }
+                className="min-h-[28px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors"
+                style={{
+                  backgroundColor: selected ? "var(--bg-surface-2)" : "transparent",
+                  color: selected ? "var(--text-1)" : "var(--text-2)",
+                  border: selected
+                    ? "1px solid var(--border-control)"
+                    : "1px solid transparent",
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filtrar por aplicativo permitido"
+            data-testid="activity-app-filter"
+            value={effectiveAppKey}
+            disabled={appOptions.length === 0}
+            onChange={(e) => setSelectedAppKey(e.target.value)}
+            className="min-h-[34px] rounded-lg px-2.5 py-1.5 text-xs"
+            style={{
+              backgroundColor: "var(--bg-root)",
+              border: "1px solid var(--border-control)",
+              color: "var(--text-1)",
+            }}
+          >
+            <option value="all">Todos os aplicativos</option>
+            {appOptions.map((opt) => (
+              <option key={opt.key} value={opt.key}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por duração mínima"
+            data-testid="activity-duration-filter"
+            value={minDurationMs}
+            disabled={intervals.length === 0}
+            onChange={(e) => setMinDurationMs(Number(e.target.value))}
+            className="font-mono-tabular min-h-[34px] rounded-lg px-2.5 py-1.5 text-xs"
+            style={{
+              backgroundColor: "var(--bg-root)",
+              border: "1px solid var(--border-control)",
+              color: "var(--text-1)",
+            }}
+          >
+            {MIN_DURATION_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          {hasActiveFilters && filteredIntervals.length > 0 && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="btn-secondary min-h-[34px] rounded-lg px-2.5 py-1.5 text-xs"
+            >
+              Limpar filtros
+            </button>
+          )}
+        </div>
+      </section>
+
       {intervals.length === 0 ? (
         <section className="mica-panel rounded-2xl p-8 text-center">
           <p className="font-display text-base font-semibold" style={{ color: "var(--text-1)" }}>
@@ -536,10 +688,19 @@ export const ActivityPage = memo(function ActivityPage({
       ) : (
         <>
           {/* Swimlanes + scrubber interativo isolado */}
-          <ActivitySwimlanesSection intervals={intervals} />
+          <ActivitySwimlanesSection
+            intervals={filteredIntervals}
+            bounds={sessionBounds}
+            hasActiveFilters={hasActiveFilters}
+            onResetFilters={handleResetFilters}
+          />
 
           {/* Tabela limpa paginada estritamente sem títulos, URLs, caminhos ou miniaturas */}
-          <ActivityIntervalTable intervals={intervals} filter={filter} />
+          <ActivityIntervalTable
+            intervals={filteredIntervals}
+            filter={filter}
+            filterResetKey={filterResetKey}
+          />
         </>
       )}
     </div>
