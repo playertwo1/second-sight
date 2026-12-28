@@ -933,85 +933,200 @@ describe("Bundled Active Insights — A11y, Idle Timeout & Session Switcher", ()
     expect(switcher.value).toBe(olderId);
   });
 
-  it("filtra swimlanes e tabela na ActivityPage por aplicativo permitido e duração mínima preservando reset de paginação", () => {
-    const intervals: IntervalDto[] = [
+  it("filtra ActivityPage por aplicativo permitido e duração mínima de forma sincronizada entre swimlanes e tabela, com reset de estado vazio e troca de sessão", () => {
+    const sessionAIntervals: IntervalDto[] = [
       {
-        id: "iv-code-short",
-        session_id: "s-filter",
-        app_id: "mock-code",
+        id: "a-code-short",
+        session_id: "sess-a",
+        app_id: "app-code",
         app_key: "code",
         app_label: "VS Code",
         start_ms: 0,
-        end_ms: 20_000,
+        end_ms: 3_000,
+        duration_ms: 3_000,
+        state: "active",
+        quality: "observed",
+      },
+      {
+        id: "a-code-long",
+        session_id: "sess-a",
+        app_id: "app-code",
+        app_key: "code",
+        app_label: "VS Code",
+        start_ms: 3_000,
+        end_ms: 75_000,
+        duration_ms: 72_000,
+        state: "active",
+        quality: "observed",
+      },
+      {
+        id: "a-figma-medium",
+        session_id: "sess-a",
+        app_id: "app-figma",
+        app_key: "figma",
+        app_label: "Figma",
+        start_ms: 75_000,
+        end_ms: 95_000,
         duration_ms: 20_000,
         state: "active",
         quality: "observed",
       },
       {
-        id: "iv-code-long",
-        session_id: "s-filter",
-        app_id: "mock-code",
-        app_key: "code",
-        app_label: "VS Code",
-        start_ms: 20_000,
-        end_ms: 380_000,
-        duration_ms: 360_000,
-        state: "active",
-        quality: "observed",
-      },
-      {
-        id: "iv-figma-long",
-        session_id: "s-filter",
-        app_id: "mock-figma",
-        app_key: "figma",
-        app_label: "Figma",
-        start_ms: 380_000,
-        end_ms: 800_000,
-        duration_ms: 420_000,
-        state: "active",
-        quality: "observed",
-      },
-      {
-        id: "iv-idle-short",
-        session_id: "s-filter",
+        id: "a-idle",
+        session_id: "sess-a",
         app_id: null,
         app_key: null,
         app_label: null,
-        start_ms: 800_000,
-        end_ms: 815_000,
-        duration_ms: 15_000,
+        start_ms: 95_000,
+        end_ms: 105_000,
+        duration_ms: 10_000,
         state: "idle",
         quality: "estimated_idle",
       },
+      {
+        id: "a-unobserved",
+        session_id: "sess-a",
+        app_id: null,
+        app_key: null,
+        app_label: null,
+        start_ms: 105_000,
+        end_ms: 120_000,
+        duration_ms: 15_000,
+        state: "unobserved",
+        quality: "gap",
+      },
     ];
 
-    render(
+    const sessionBIntervals: IntervalDto[] = [
+      {
+        id: "b-obsidian-1",
+        session_id: "sess-b",
+        app_id: "app-obsidian",
+        app_key: "obsidian",
+        app_label: "Obsidian",
+        start_ms: 0,
+        end_ms: 120_000,
+        duration_ms: 120_000,
+        state: "active",
+        quality: "observed",
+      },
+    ];
+
+    const { rerender } = render(
       <ActivityPage
-        intervals={intervals}
+        intervals={sessionAIntervals}
         dataSource="session"
         busyAction={false}
         onLoadDemo={vi.fn()}
       />,
     );
 
-    expect(screen.getByText("Intervalos registrados (4)")).toBeTruthy();
+    const appSelect = screen.getByTestId("activity-app-filter") as HTMLSelectElement;
+    const durationSelect = screen.getByTestId("activity-duration-filter") as HTMLSelectElement;
 
-    // Filtra por aplicativo: VS Code -> 2 intervalos (1 lane nas swimlanes).
-    const appSelect = screen.getByRole("combobox", { name: "Filtrar por aplicativo" });
+    // Opções derivadas estritamente de app_key/app_label permitidos; idle e unobserved preservados com "all".
+    expect(Array.from(appSelect.options).map((o) => o.value)).toEqual(["all", "figma", "code"]);
+    expect(document.querySelectorAll("[data-lane-key]")).toHaveLength(4);
+    expect(document.querySelector('[data-lane-kind="idle"]')).not.toBeNull();
+    expect(document.querySelector('[data-lane-kind="unobserved"]')).not.toBeNull();
+    expect(screen.getByText("Intervalos registrados (5)")).toBeTruthy();
+
+    // Filtra por aplicativo permitido ("code") -> swimlanes e tabela mostram apenas VS Code (2 intervalos).
     fireEvent.change(appSelect, { target: { value: "code" } });
+    expect(document.querySelectorAll("[data-lane-key]")).toHaveLength(1);
+    expect(document.querySelector('[data-lane-key="code"]')).not.toBeNull();
+    expect(document.querySelector('[data-lane-kind="idle"]')).toBeNull();
+    expect(document.querySelector('[data-lane-kind="unobserved"]')).toBeNull();
     expect(screen.getByText("Intervalos registrados (2)")).toBeTruthy();
-    const swimlanesSection = screen.getByRole("region", { name: "Swimlanes por aplicativo permitido" });
-    expect(within(swimlanesSection).getByText("VS Code")).toBeTruthy();
-    expect(within(swimlanesSection).queryByText("Figma")).toBeNull();
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(3);
 
-    // Combina com duração mínima >= 5 min (300 s) -> apenas iv-code-long (1 intervalo).
-    const minDurSelect = screen.getByRole("combobox", { name: "Filtrar por duração mínima" });
-    fireEvent.change(minDurSelect, { target: { value: "300" } });
+    // Combina com duração mínima >= 60s -> mantém apenas a-code-long (72s) em swimlanes e tabela.
+    fireEvent.change(durationSelect, { target: { value: "60000" } });
+    expect(document.querySelectorAll('[data-testid="swimlane-block"]')).toHaveLength(1);
     expect(screen.getByText("Intervalos registrados (1)")).toBeTruthy();
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2);
 
-    // Limpar filtros restaura todos os 4 intervalos.
+    // Combina com duração mínima >= 5m -> 0 resultados, exibe estado vazio e botão "Limpar filtros".
+    fireEvent.change(durationSelect, { target: { value: "300000" } });
+    expect(screen.getByTestId("activity-swimlanes-empty")).toBeTruthy();
+    expect(screen.getByTestId("activity-table-empty")).toBeTruthy();
+    expect(screen.getByText("Intervalos registrados (0)")).toBeTruthy();
+    expect(document.querySelectorAll("[data-lane-key]")).toHaveLength(0);
+
+    // Um clique em "Limpar filtros" restaura estado, app, duração, swimlanes e tabela.
     fireEvent.click(screen.getByRole("button", { name: "Limpar filtros" }));
-    expect(screen.getByText("Intervalos registrados (4)")).toBeTruthy();
+    expect(appSelect.value).toBe("all");
+    expect(durationSelect.value).toBe("0");
+    expect(document.querySelectorAll("[data-lane-key]")).toHaveLength(4);
+    expect(screen.getByText("Intervalos registrados (5)")).toBeTruthy();
+
+    // Filtro de duração mínima sozinho (>= 15s) filtra corretamente across active/unobserved e oculta idle (10s) e code-short (3s).
+    fireEvent.change(durationSelect, { target: { value: "15000" } });
+    expect(screen.getByText("Intervalos registrados (3)")).toBeTruthy();
+    expect(document.querySelector('[data-lane-kind="idle"]')).toBeNull();
+    expect(document.querySelector('[data-lane-kind="unobserved"]')).not.toBeNull();
+    expect(document.querySelectorAll('[data-testid="swimlane-block"]')).toHaveLength(3);
+
+    // Seleciona "figma" e troca de sessão para uma sessão sem Figma -> selectedAppKey reseta para "all".
+    fireEvent.change(durationSelect, { target: { value: "0" } });
+    fireEvent.change(appSelect, { target: { value: "figma" } });
+    expect(appSelect.value).toBe("figma");
+
+    rerender(
+      <ActivityPage
+        intervals={sessionBIntervals}
+        dataSource="session"
+        busyAction={false}
+        onLoadDemo={vi.fn()}
+      />,
+    );
+    expect(appSelect.value).toBe("all");
+    expect(Array.from(appSelect.options).map((o) => o.value)).toEqual(["all", "obsidian"]);
+    expect(screen.getByText("Intervalos registrados (1)")).toBeTruthy();
+    expect(document.querySelector('[data-lane-key="obsidian"]')).not.toBeNull();
+  });
+
+  it("reseta paginação da tabela de ActivityPage para página 1 ao alterar filtro de aplicativo ou duração mínima", () => {
+    const manyIntervals: IntervalDto[] = Array.from({ length: 120 }, (_, i) => {
+      const isCode = i % 2 === 0;
+      const duration = i < 10 ? 2_000 : 10_000;
+      const start = i * 10_000;
+      return {
+        id: `pag-${i}`,
+        session_id: "sess-pag",
+        app_id: isCode ? "app-code" : "app-figma",
+        app_key: isCode ? "code" : "figma",
+        app_label: isCode ? "VS Code" : "Figma",
+        start_ms: start,
+        end_ms: start + duration,
+        duration_ms: duration,
+        state: "active",
+        quality: "observed",
+      };
+    });
+
+    render(
+      <ActivityPage
+        intervals={manyIntervals}
+        dataSource="session"
+        busyAction={false}
+        onLoadDemo={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 1 de 3");
+    fireEvent.click(screen.getByRole("button", { name: "Próxima página" }));
+    expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 2 de 3");
+
+    // Alterar duração mínima reseta para Página 1.
+    fireEvent.change(screen.getByTestId("activity-duration-filter"), { target: { value: "5000" } });
+    expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 1 de 3");
+
+    // Avança para Página 2 e altera filtro de aplicativo -> reseta para Página 1.
+    fireEvent.click(screen.getByRole("button", { name: "Próxima página" }));
+    expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 2 de 3");
+    fireEvent.change(screen.getByTestId("activity-app-filter"), { target: { value: "code" } });
+    expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 1 de 2");
   });
 
   it("atende aos 5 critérios WCAG 2.2 restantes (SC 2.5.3, SVG contrast, foco em barras de ReportsPage, aria-pressed/aria-current)", async () => {
