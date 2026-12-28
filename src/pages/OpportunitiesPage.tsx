@@ -1,13 +1,17 @@
 import { useState } from "react";
-import type { OpportunityDto, ScreenId } from "../ipc/types";
+import { SessionSwitcher } from "../components/SessionSwitcher";
+import type { OpportunityDto, ScreenId, StoredSessionSummaryDto } from "../ipc/types";
 
 interface OpportunitiesPageProps {
   opportunities: OpportunityDto[];
   selectedOpportunityId: string | null;
+  storedSessions?: StoredSessionSummaryDto[];
+  selectedSessionId?: string | null;
   busyAction: boolean;
   onSelectOpportunity: (id: string) => void;
   onOpenReview: (id: string) => void;
   onLoadDemo: () => void;
+  onSelectSession?: (sessionId: string | null) => void;
   onNavigate: (screen: ScreenId) => void;
 }
 
@@ -35,10 +39,13 @@ function formatWindowMinutes(windowMs: number): string {
 export function OpportunitiesPage({
   opportunities,
   selectedOpportunityId,
+  storedSessions = [],
+  selectedSessionId = null,
   busyAction,
   onSelectOpportunity,
   onOpenReview,
   onLoadDemo,
+  onSelectSession,
   onNavigate,
 }: OpportunitiesPageProps) {
   const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "reviewed">("all");
@@ -89,6 +96,15 @@ export function OpportunitiesPage({
         </div>
       </div>
 
+      {onSelectSession && storedSessions.length > 0 && (
+        <SessionSwitcher
+          sessions={storedSessions}
+          selectedSessionId={selectedSessionId}
+          busy={busyAction}
+          onSelectSession={onSelectSession}
+        />
+      )}
+
       {/* Filtros segmentados */}
       <div className="flex flex-wrap items-center gap-2">
         {(
@@ -109,12 +125,13 @@ export function OpportunitiesPage({
             <button
               key={tab.id}
               type="button"
+              aria-pressed={active}
               onClick={() => setStatusFilter(tab.id)}
               className="rounded-lg px-3 py-1.5 text-xs transition-colors"
               style={{
                 backgroundColor: active ? "var(--bg-surface-2)" : "transparent",
                 color: active ? "var(--text-1)" : "var(--text-2)",
-                border: active ? "1px solid var(--border-strong)" : "1px solid var(--border)",
+                border: active ? "1px solid var(--accent)" : "1px solid var(--border-control)",
                 fontWeight: active ? 600 : 400,
               }}
             >
@@ -154,10 +171,11 @@ export function OpportunitiesPage({
                 <button
                   key={opp.id}
                   type="button"
+                  aria-current={isSelected ? "true" : undefined}
                   onClick={() => onSelectOpportunity(opp.id)}
                   className="mica-panel block w-full rounded-xl p-4 text-left transition-colors"
                   style={{
-                    borderColor: isSelected ? "var(--accent)" : "var(--border)",
+                    borderColor: isSelected ? "var(--accent)" : "var(--border-control)",
                     backgroundColor: isSelected ? "var(--bg-surface-2)" : "var(--bg-surface)",
                   }}
                 >

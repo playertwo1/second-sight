@@ -134,13 +134,14 @@ export function ShortcutsPage({
                 <button
                   key={entry.item.id}
                   type="button"
+                  aria-current={isSelected ? "true" : undefined}
                   onClick={() => {
                     setSelectedId(entry.item.id);
                     setCopyFeedback(null);
                   }}
                   className="mica-panel flex w-full items-center justify-between gap-3 rounded-xl p-3.5 text-left transition-colors"
                   style={{
-                    borderColor: isSelected ? "var(--accent)" : "var(--border)",
+                    borderColor: isSelected ? "var(--accent)" : "var(--border-control)",
                     backgroundColor: isSelected ? "var(--bg-surface-2)" : "var(--bg-surface)",
                   }}
                 >

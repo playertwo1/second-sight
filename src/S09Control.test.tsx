@@ -147,9 +147,9 @@ describe("Second Sight S09 — Telas 10-11, Privacidade, Ajustes e Doctor", () =
     fireEvent.click(screen.getByRole("button", { name: /10\s*Privacidade/i }));
     fireEvent.click(screen.getByRole("button", { name: /Excluir dados locais/i }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Apagar tudo" })).toBeTruthy();
+      expect(screen.getByRole("radio", { name: "Apagar tudo" })).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("button", { name: "Apagar tudo" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Apagar tudo" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirmar exclusão" }));
     await waitFor(() => {
       expect(screen.getByText(/Exclusão concluída/i)).toBeTruthy();
@@ -214,9 +214,9 @@ describe("Second Sight S09 — Telas 10-11, Privacidade, Ajustes e Doctor", () =
     fireEvent.click(screen.getByRole("button", { name: /10\s*Privacidade/i }));
     fireEvent.click(screen.getByRole("button", { name: /Excluir dados locais/i }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Por sessão" })).toBeTruthy();
+      expect(screen.getByRole("radio", { name: "Por sessão" })).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("button", { name: "Por sessão" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Por sessão" }));
     await waitFor(() => {
       expect(screen.getByText("Nenhuma sessão armazenada no banco local.")).toBeTruthy();
     });
@@ -248,9 +248,9 @@ describe("Second Sight S09 — Telas 10-11, Privacidade, Ajustes e Doctor", () =
     fireEvent.click(screen.getByRole("button", { name: /10\s*Privacidade/i }));
     fireEvent.click(screen.getByRole("button", { name: /Excluir dados locais/i }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Por sessão" })).toBeTruthy();
+      expect(screen.getByRole("radio", { name: "Por sessão" })).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("button", { name: "Por sessão" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Por sessão" }));
     const sessionSelect = (await screen.findByRole("combobox", {
       name: "Sessão armazenada para excluir",
     })) as HTMLSelectElement;

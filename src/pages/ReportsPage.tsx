@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { parseIpcError } from "../components/format";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatSessionStateLabel, parseIpcError } from "../components/format";
 import { handleRovingKeyDown } from "../components/rovingFocus";
+import { FIXTURE_DEMO_SESSION_ID } from "../components/SessionSwitcher";
 import {
   fallbackDocumentsFilePath,
   isNativeFileDialogAvailable,
@@ -11,11 +12,13 @@ import type {
   ExportFormat,
   ExportPreviewDto,
   ExportReceiptDto,
+  StoredSessionSummaryDto,
   WeeklyReportKpisDto,
 } from "../ipc/types";
 
 interface ReportsPageProps {
   kpis: WeeklyReportKpisDto;
+  storedSessions?: StoredSessionSummaryDto[];
   exportPreview: ExportPreviewDto | null;
   exportReceipt: ExportReceiptDto | null;
   defaultIncludePlans?: boolean;
@@ -24,10 +27,14 @@ interface ReportsPageProps {
     format: ExportFormat,
     destination: string,
     includePlans: boolean,
+    sessionIds?: string[],
   ) => Promise<void>;
   onConfirmExport: (previewId: string) => Promise<void>;
+  onClearPreview?: () => void;
   onLoadDemo: () => void;
 }
+
+type ExportSessionScope = "all" | "exclude_demo" | "custom";
 
 const DEFAULT_EXPORT_FILENAME = "second-sight-relatorio.md";
 const DEFAULT_EXPORT_DESTINATION = fallbackDocumentsFilePath(DEFAULT_EXPORT_FILENAME);
@@ -77,6 +84,19 @@ function formatDurationMinutes(ms: number): string {
   return `${h}h ${String(m).padStart(2, "0")}m`;
 }
 
+function formatExportSessionLabel(session: StoredSessionSummaryDto, isLatest: boolean): string {
+  const parsed = new Date(session.started_at);
+  const dateLabel = Number.isNaN(parsed.getTime())
+    ? session.started_at
+    : parsed.toLocaleString("pt-BR", {
+        dateStyle: "short",
+        timeStyle: "short",
+      });
+  const demoTag = session.id === FIXTURE_DEMO_SESSION_ID ? " · Demo" : "";
+  const latestTag = isLatest ? " (Mais recente)" : "";
+  return `${dateLabel} · ${formatSessionStateLabel(session.state)}${demoTag}${latestTag}`;
+}
+
 const EXPORT_CONTENT_OPTIONS: Array<{ includePlans: boolean; label: string }> = [
   { includePlans: false, label: "Relatório de sessões" },
   { includePlans: true, label: "Planos revisáveis (.md)" },
@@ -84,18 +104,23 @@ const EXPORT_CONTENT_OPTIONS: Array<{ includePlans: boolean; label: string }> = 
 
 export function ReportsPage({
   kpis,
+  storedSessions = [],
   exportPreview,
   exportReceipt,
   defaultIncludePlans = false,
   busyAction,
   onGeneratePreview,
   onConfirmExport,
+  onClearPreview,
   onLoadDemo,
 }: ReportsPageProps) {
   const [format, setFormat] = useState<ExportFormat>("markdown");
   const [includePlans, setIncludePlans] = useState(defaultIncludePlans);
   const [destination, setDestination] = useState(DEFAULT_EXPORT_DESTINATION);
+  const [exportSessionScope, setExportSessionScope] = useState<ExportSessionScope>("all");
+  const [customSessionIds, setCustomSessionIds] = useState<string[]>([]);
   const [pickerNotice, setPickerNotice] = useState<string | null>(null);
+  const [previewInvalidatedNotice, setPreviewInvalidatedNotice] = useState<string | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const userEditedDestinationRef = useRef(false);
   const formatRef = useRef<ExportFormat>(format);
@@ -116,10 +141,84 @@ export function ReportsPage({
     };
   }, []);
 
+  const validSessionIdSet = useMemo(
+    () => new Set(storedSessions.map((s) => s.id)),
+    [storedSessions],
+  );
+
+  const nonDemoSessions = useMemo(
+    () => storedSessions.filter((s) => s.id !== FIXTURE_DEMO_SESSION_ID),
+    [storedSessions],
+  );
+
+  const effectiveCustomSessionIds = useMemo(
+    () => customSessionIds.filter((id) => validSessionIdSet.has(id)),
+    [customSessionIds, validSessionIdSet],
+  );
+
+  const resolvedExportSessionIds = useMemo<string[] | undefined>(() => {
+    if (includePlans || storedSessions.length === 0) return undefined;
+    if (exportSessionScope === "all") return undefined;
+    if (exportSessionScope === "exclude_demo") {
+      return nonDemoSessions.map((s) => s.id);
+    }
+    return effectiveCustomSessionIds;
+  }, [
+    effectiveCustomSessionIds,
+    exportSessionScope,
+    includePlans,
+    nonDemoSessions,
+    storedSessions.length,
+  ]);
+
+  const hasEmptySessionSelection =
+    !includePlans &&
+    storedSessions.length > 0 &&
+    resolvedExportSessionIds !== undefined &&
+    resolvedExportSessionIds.length === 0;
+
+  const invalidatePreviewIfActive = () => {
+    if (exportPreview) {
+      onClearPreview?.();
+      setPreviewInvalidatedNotice(
+        "Parâmetros alterados — gere um novo preview antes de confirmar a exportação.",
+      );
+    }
+  };
+
+  const handleIncludePlansChange = (nextIncludePlans: boolean) => {
+    if (nextIncludePlans === includePlans) return;
+    setIncludePlans(nextIncludePlans);
+    invalidatePreviewIfActive();
+  };
+
   const handleSelectFormat = (nextFormat: ExportFormat) => {
+    if (nextFormat !== format) {
+      invalidatePreviewIfActive();
+    }
     setFormat(nextFormat);
     formatRef.current = nextFormat;
     setDestination((prev) => replaceDestinationExtension(prev, nextFormat));
+  };
+
+  const handleSelectSessionScope = (nextScope: ExportSessionScope) => {
+    if (nextScope !== exportSessionScope) {
+      invalidatePreviewIfActive();
+    }
+    setExportSessionScope(nextScope);
+    if (nextScope === "custom" && effectiveCustomSessionIds.length === 0 && storedSessions.length > 0) {
+      setCustomSessionIds(storedSessions.map((s) => s.id));
+    }
+  };
+
+  const handleToggleCustomSession = (sessionId: string) => {
+    invalidatePreviewIfActive();
+    setCustomSessionIds((prev) => {
+      const validPrev = prev.filter((id) => validSessionIdSet.has(id));
+      return validPrev.includes(sessionId)
+        ? validPrev.filter((id) => id !== sessionId)
+        : [...validPrev, sessionId];
+    });
   };
 
   const handlePickDestination = async () => {
@@ -138,6 +237,9 @@ export function ReportsPage({
       });
       if (selected) {
         userEditedDestinationRef.current = true;
+        if (selected !== destination) {
+          invalidatePreviewIfActive();
+        }
         setDestination(selected);
         const inferred = inferExportFormatFromPath(selected);
         if (inferred) {
@@ -246,7 +348,7 @@ export function ReportsPage({
             </span>
           ) : (
             <span className="text-[11px]" style={{ color: "var(--text-3)" }}>
-              Passe o cursor para ler detalhes
+              Passe o cursor ou use Tab para ler detalhes
             </span>
           )}
         </div>
@@ -263,7 +365,7 @@ export function ReportsPage({
               return (
                 <g key={pct}>
                   <line x1="40" y1={y} x2="560" y2={y} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
-                  <text x="10" y={y + 4} fill="#5D6370" fontSize="10" fontFamily="Cascadia Mono, Consolas, monospace">
+                  <text x="10" y={y + 4} fill="var(--text-3)" fontSize="10" fontFamily="Cascadia Mono, Consolas, monospace">
                     {pct}%
                   </text>
                 </g>
@@ -280,8 +382,13 @@ export function ReportsPage({
               return (
                 <g
                   key={point.label}
+                  role="img"
+                  tabIndex={0}
+                  aria-label={`${point.label}: ${formatDurationMinutes(point.active_ms)} ativo, ${point.coverage_pct}% cobertura`}
                   onMouseEnter={() => setHoveredIdx(idx)}
                   onMouseLeave={() => setHoveredIdx(null)}
+                  onFocus={() => setHoveredIdx(idx)}
+                  onBlur={() => setHoveredIdx(null)}
                 >
                   <rect x={x} y={y} width={barW} height={Math.max(4, barH)} rx={4} fill="#6C8CFF" opacity={hoveredIdx === idx ? 1 : 0.72} />
                   <text x={x + barW / 2} y="160" textAnchor="middle" fill="#9298A6" fontSize="10" fontFamily="Cascadia Mono, Consolas, monospace">
@@ -331,13 +438,13 @@ export function ReportsPage({
                   role="radio"
                   aria-checked={selected}
                   tabIndex={selected ? 0 : -1}
-                  onClick={() => setIncludePlans(opt.includePlans)}
+                  onClick={() => handleIncludePlansChange(opt.includePlans)}
                   onKeyDown={(e) =>
                     handleRovingKeyDown(e, {
                       items: EXPORT_CONTENT_OPTIONS,
                       currentIndex: idx,
                       orientation: "both",
-                      onSelect: (nextOpt) => setIncludePlans(nextOpt.includePlans),
+                      onSelect: (nextOpt) => handleIncludePlansChange(nextOpt.includePlans),
                       itemRefs: exportContentRefs,
                     })
                   }
@@ -356,6 +463,90 @@ export function ReportsPage({
             })}
           </div>
 
+          {!includePlans && storedSessions.length > 0 && (
+            <div
+              className="space-y-2.5 rounded-xl p-3.5"
+              data-testid="export-session-selector"
+              style={{ backgroundColor: "var(--bg-root)", border: "1px solid var(--border)" }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium" style={{ color: "var(--text-2)" }}>
+                  Sessões incluídas na exportação
+                </span>
+                <span className="font-mono-tabular text-[11px]" style={{ color: "var(--text-3)" }}>
+                  {exportSessionScope === "all"
+                    ? `${storedSessions.length}/${storedSessions.length} selecionada(s)`
+                    : `${resolvedExportSessionIds?.length ?? 0}/${storedSessions.length} selecionada(s)`}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Escopo de sessões para exportação">
+                {(
+                  [
+                    { id: "all", label: "Todas as sessões" },
+                    { id: "exclude_demo", label: "Excluir demonstração" },
+                    { id: "custom", label: "Selecionar manualmente" },
+                  ] as Array<{ id: ExportSessionScope; label: string }>
+                ).map((opt) => {
+                  const active = exportSessionScope === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => handleSelectSessionScope(opt.id)}
+                      className="rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors"
+                      style={{
+                        backgroundColor: active ? "var(--accent-soft)" : "var(--bg-surface)",
+                        color: active ? "var(--text-1)" : "var(--text-2)",
+                        border: active
+                          ? "1px solid var(--accent)"
+                          : "1px solid var(--border-control)",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {exportSessionScope === "custom" && (
+                <div
+                  className="max-h-40 space-y-1.5 overflow-y-auto rounded-lg p-2.5"
+                  style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border)" }}
+                >
+                  {storedSessions.map((session, idx) => {
+                    const checked = effectiveCustomSessionIds.includes(session.id);
+                    return (
+                      <label
+                        key={session.id}
+                        className="flex cursor-pointer items-center gap-2 text-xs"
+                        style={{ color: "var(--text-1)" }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleCustomSession(session.id)}
+                        />
+                        <span className="font-mono-tabular">
+                          {formatExportSessionLabel(session, idx === 0)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              {hasEmptySessionSelection && (
+                <p role="status" className="text-[11px]" style={{ color: "var(--warn)" }}>
+                  {exportSessionScope === "exclude_demo"
+                    ? "Nenhuma sessão real disponível além da demonstração. Selecione todas as sessões ou conclua uma sessão observada."
+                    : "Selecione ao menos uma sessão para gerar o preview de exportação."}
+                </p>
+              )}
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="export-destination-input"
@@ -371,6 +562,7 @@ export function ReportsPage({
                 value={destination}
                 onChange={(e) => {
                   userEditedDestinationRef.current = true;
+                  invalidatePreviewIfActive();
                   setDestination(e.target.value);
                 }}
                 aria-label="Destino local do arquivo"
@@ -411,12 +603,13 @@ export function ReportsPage({
                 <button
                   key={fmt}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => handleSelectFormat(fmt)}
                   className="font-mono-tabular rounded-lg px-3 py-1.5 text-xs uppercase"
                   style={{
                     backgroundColor: active ? "var(--bg-surface-2)" : "transparent",
                     color: active ? "var(--text-1)" : "var(--text-2)",
-                    border: active ? "1px solid var(--accent)" : "1px solid var(--border)",
+                    border: active ? "1px solid var(--accent)" : "1px solid var(--border-control)",
                   }}
                 >
                   .{fmt === "markdown" ? "md" : fmt}
@@ -426,13 +619,32 @@ export function ReportsPage({
 
             <button
               type="button"
-              disabled={busyAction || !destination.trim()}
-              onClick={() => void onGeneratePreview(format, destination.trim(), includePlans)}
+              disabled={busyAction || !destination.trim() || hasEmptySessionSelection}
+              onClick={() => {
+                setPreviewInvalidatedNotice(null);
+                void onGeneratePreview(
+                  format,
+                  destination.trim(),
+                  includePlans,
+                  resolvedExportSessionIds,
+                );
+              }}
               className="btn-primary rounded-lg px-4 py-2 text-xs"
             >
               Gerar preview de exportação
             </button>
           </div>
+
+          {previewInvalidatedNotice && !exportPreview && (
+            <p
+              role="status"
+              data-testid="export-preview-invalidated-notice"
+              className="text-xs"
+              style={{ color: "var(--warn)" }}
+            >
+              {previewInvalidatedNotice}
+            </p>
+          )}
         </div>
 
         {exportPreview && (
@@ -464,14 +676,32 @@ export function ReportsPage({
               {exportPreview.payload_minimal}
             </pre>
 
-            <button
-              type="button"
-              disabled={busyAction}
-              onClick={() => void onConfirmExport(exportPreview.preview_id)}
-              className="btn-primary rounded-lg px-4 py-2 text-xs"
-            >
-              Confirmar exportação
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => {
+                  setPreviewInvalidatedNotice(null);
+                  void onConfirmExport(exportPreview.preview_id);
+                }}
+                className="btn-primary rounded-lg px-4 py-2 text-xs"
+              >
+                Confirmar exportação
+              </button>
+              {onClearPreview && (
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => {
+                    setPreviewInvalidatedNotice(null);
+                    onClearPreview();
+                  }}
+                  className="btn-secondary rounded-lg px-4 py-2 text-xs"
+                >
+                  Cancelar preview
+                </button>
+              )}
+            </div>
           </div>
         )}
 

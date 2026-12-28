@@ -52,6 +52,14 @@ const FILTER_TABS: Array<{ id: StateFilter; label: string }> = [
   { id: "unobserved", label: "Não observado" },
 ];
 
+const MIN_DURATION_OPTIONS: Array<{ seconds: number; label: string }> = [
+  { seconds: 0, label: "Qualquer duração" },
+  { seconds: 30, label: "≥ 30 s" },
+  { seconds: 60, label: "≥ 1 min" },
+  { seconds: 300, label: "≥ 5 min" },
+  { seconds: 600, label: "≥ 10 min" },
+];
+
 const SwimlaneBlocks = memo(function SwimlaneBlocks({
   blocks,
   bounds,
@@ -274,20 +282,19 @@ const ActivitySwimlanesSection = memo(function ActivitySwimlanesSection({
 const ActivityIntervalTable = memo(function ActivityIntervalTable({
   intervals,
   filter,
+  resetKey,
 }: {
   intervals: IntervalDto[];
   filter: StateFilter;
+  resetKey: string;
 }) {
   const [page, setPage] = useState(0);
 
   useEffect(() => {
     setPage(0);
-  }, [filter, intervals]);
+  }, [filter, intervals, resetKey]);
 
-  const filteredIntervals = useMemo(() => {
-    if (filter === "all") return intervals;
-    return intervals.filter((i) => i.state === filter);
-  }, [filter, intervals]);
+  const filteredIntervals = intervals;
 
   const totalPages = Math.max(1, Math.ceil(filteredIntervals.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -427,7 +434,42 @@ export const ActivityPage = memo(function ActivityPage({
   onSelectSession,
 }: ActivityPageProps) {
   const [filter, setFilter] = useState<StateFilter>("all");
+  const [appFilter, setAppFilter] = useState<string>("all");
+  const [minDurationSec, setMinDurationSec] = useState<number>(0);
   const filterTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const availableApps = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of intervals) {
+      if (item.app_key) {
+        const label = item.app_label ?? friendlyAppMeta(item.app_key).label;
+        map.set(item.app_key, label);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([key, label]) => ({ key, label }))
+      .sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
+  }, [intervals]);
+
+  const effectiveAppFilter =
+    appFilter === "all" || availableApps.some((a) => a.key === appFilter) ? appFilter : "all";
+
+  const filteredIntervals = useMemo(() => {
+    const minDurationMs = minDurationSec * 1000;
+    return intervals.filter((item) => {
+      if (filter !== "all" && item.state !== filter) return false;
+      if (effectiveAppFilter !== "all" && item.app_key !== effectiveAppFilter) return false;
+      if (minDurationMs > 0 && item.duration_ms < minDurationMs) return false;
+      return true;
+    });
+  }, [effectiveAppFilter, filter, intervals, minDurationSec]);
+
+  const hasActiveFilters = filter !== "all" || effectiveAppFilter !== "all" || minDurationSec > 0;
+  const resetFilters = () => {
+    setFilter("all");
+    setAppFilter("all");
+    setMinDurationSec(0);
+  };
 
   return (
     <div className="space-y-5">
@@ -490,6 +532,57 @@ export const ActivityPage = memo(function ActivityPage({
             })}
           </div>
 
+          <select
+            aria-label="Filtrar por aplicativo"
+            data-testid="activity-app-filter"
+            value={effectiveAppFilter}
+            onChange={(e) => setAppFilter(e.target.value)}
+            disabled={availableApps.length === 0}
+            className="min-h-[34px] rounded-lg px-2.5 py-1.5 text-xs"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              border: "1px solid var(--border-control)",
+              color: "var(--text-1)",
+            }}
+          >
+            <option value="all">Todos os aplicativos</option>
+            {availableApps.map((app) => (
+              <option key={app.key} value={app.key}>
+                {app.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filtrar por duração mínima"
+            data-testid="activity-min-duration-filter"
+            value={String(minDurationSec)}
+            onChange={(e) => setMinDurationSec(Number(e.target.value))}
+            disabled={intervals.length === 0}
+            className="min-h-[34px] rounded-lg px-2.5 py-1.5 text-xs"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              border: "1px solid var(--border-control)",
+              color: "var(--text-1)",
+            }}
+          >
+            {MIN_DURATION_OPTIONS.map((opt) => (
+              <option key={opt.seconds} value={String(opt.seconds)}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="btn-secondary rounded-lg px-2.5 py-1.5 text-xs"
+            >
+              Limpar filtros
+            </button>
+          )}
+
           <button type="button" disabled={busyAction} onClick={onLoadDemo} className="btn-secondary rounded-lg px-3 py-1.5 text-xs">
             {intervals.length > 0 ? "Recarregar demo" : "Carregar demonstração"}
           </button>
@@ -533,13 +626,39 @@ export const ActivityPage = memo(function ActivityPage({
             Carregar demonstração sintética
           </button>
         </section>
+      ) : filteredIntervals.length === 0 ? (
+        <section
+          id="activity-intervals-panel"
+          role="tabpanel"
+          aria-labelledby={`activity-tab-${filter}`}
+          className="mica-panel rounded-2xl p-8 text-center"
+        >
+          <p className="font-display text-base font-semibold" style={{ color: "var(--text-1)" }}>
+            Nenhum intervalo corresponde aos filtros ativos
+          </p>
+          <p className="mx-auto mt-1.5 max-w-md text-xs" style={{ color: "var(--text-2)" }}>
+            Ajuste o estado, o aplicativo ou a duração mínima para voltar a visualizar os blocos da
+            linha do tempo.
+          </p>
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="btn-secondary mt-4 rounded-lg px-4 py-2 text-xs"
+          >
+            Limpar filtros
+          </button>
+        </section>
       ) : (
         <>
           {/* Swimlanes + scrubber interativo isolado */}
-          <ActivitySwimlanesSection intervals={intervals} />
+          <ActivitySwimlanesSection intervals={filteredIntervals} />
 
           {/* Tabela limpa paginada estritamente sem títulos, URLs, caminhos ou miniaturas */}
-          <ActivityIntervalTable intervals={intervals} filter={filter} />
+          <ActivityIntervalTable
+            intervals={filteredIntervals}
+            filter={filter}
+            resetKey={`${filter}:${effectiveAppFilter}:${minDurationSec}`}
+          />
         </>
       )}
     </div>

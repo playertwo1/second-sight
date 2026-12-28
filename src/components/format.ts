@@ -210,6 +210,22 @@ export function sessionStateMeta(state: SessionState): SessionStateMeta {
   }
 }
 
+export function formatSessionStateLabel(state: string): string {
+  switch (state) {
+    case "OFF":
+      return "Desligado";
+    case "SAFE_OFF":
+      return "Proteção acionada";
+    case "ACTIVE_METADATA":
+    case "PAUSED":
+    case "CONSENT_PENDING":
+    case "STOPPING":
+      return sessionStateMeta(state).shortLabel;
+    default:
+      return state;
+  }
+}
+
 export function activityStateLabel(state: ActivityState): string {
   switch (state) {
     case "active":

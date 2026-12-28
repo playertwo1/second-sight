@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { parseIpcError } from "../components/format";
+import { formatSessionStateLabel, parseIpcError } from "../components/format";
 import { handleRovingKeyDown } from "../components/rovingFocus";
 import { useModalFocusTrap } from "../components/useModalFocusTrap";
 import {
@@ -47,12 +47,18 @@ const BACKUP_FILE_FILTERS = [{ name: "Backup SQLite", extensions: ["db", "sqlite
 
 type DeleteMode = "session" | "older_than_days" | "all_data";
 
+const DELETE_SCOPE_OPTIONS: Array<{ id: DeleteMode; label: string }> = [
+  { id: "session", label: "Por sessão" },
+  { id: "older_than_days", label: "Mais antigos que X dias" },
+  { id: "all_data", label: "Apagar tudo" },
+];
+
 function formatStoredSessionLabel(session: StoredSessionSummaryDto): string {
   const parsed = new Date(session.started_at);
   const dateLabel = Number.isNaN(parsed.getTime())
     ? session.started_at
     : parsed.toLocaleString("pt-BR");
-  return `${dateLabel} · ${session.state} · ${session.id.slice(0, 8)}`;
+  return `${dateLabel} · ${formatSessionStateLabel(session.state)} · ${session.id.slice(0, 8)}`;
 }
 
 export function PrivacyPage({
@@ -81,6 +87,7 @@ export function PrivacyPage({
   const [restoreConfirmed, setRestoreConfirmed] = useState(false);
 
   const retentionRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const deleteScopeRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const restoreModalRef = useRef<HTMLDivElement>(null);
   const deleteModalRef = useRef<HTMLDivElement>(null);
 
@@ -296,7 +303,7 @@ export function PrivacyPage({
             className="font-mono-tabular text-[11px] uppercase tracking-widest"
             style={{ color: "var(--text-3)" }}
           >
-            Tela 10 · Privacidade e ciclo de dados
+            Privacidade e ciclo de dados
           </p>
           <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
             Controle total sobre seus metadados
@@ -695,35 +702,53 @@ export function PrivacyPage({
             </h3>
 
             <div className="mt-4 space-y-2">
-              <p className="text-xs font-medium" style={{ color: "var(--text-2)" }}>
+              <p
+                id="privacy-delete-scope-label"
+                className="text-xs font-medium"
+                style={{ color: "var(--text-2)" }}
+              >
                 Escolha o escopo:
               </p>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { id: "session", label: "Por sessão" },
-                    { id: "older_than_days", label: "Mais antigos que X dias" },
-                    { id: "all_data", label: "Apagar tudo" },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setDeleteMode(item.id)}
-                    className="rounded-lg px-2.5 py-2 text-xs font-medium"
-                    style={{
-                      backgroundColor:
-                        deleteMode === item.id ? "var(--danger-soft)" : "var(--bg-root)",
-                      border:
-                        deleteMode === item.id
-                          ? "1px solid rgba(229, 107, 111, 0.5)"
-                          : "1px solid var(--border)",
-                      color: deleteMode === item.id ? "var(--danger)" : "var(--text-2)",
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+              <div
+                role="radiogroup"
+                aria-labelledby="privacy-delete-scope-label"
+                className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+              >
+                {DELETE_SCOPE_OPTIONS.map((item, idx) => {
+                  const selected = deleteMode === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      ref={(el) => {
+                        deleteScopeRadioRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => setDeleteMode(item.id)}
+                      onKeyDown={(e) =>
+                        handleRovingKeyDown(e, {
+                          items: DELETE_SCOPE_OPTIONS,
+                          currentIndex: idx,
+                          orientation: "both",
+                          onSelect: (nextItem) => setDeleteMode(nextItem.id),
+                          itemRefs: deleteScopeRadioRefs,
+                        })
+                      }
+                      className="rounded-lg px-2.5 py-2 text-xs font-medium"
+                      style={{
+                        backgroundColor: selected ? "var(--danger-soft)" : "var(--bg-root)",
+                        border: selected
+                          ? "1px solid var(--danger)"
+                          : "1px solid var(--border-control)",
+                        color: selected ? "var(--danger)" : "var(--text-2)",
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
               </div>
 
               {deleteMode === "session" && (

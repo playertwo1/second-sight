@@ -2062,7 +2062,9 @@ fn migration_v2_upgrades_existing_v1_database_idempotently() {
             .map(|r| r.expect("row"))
             .collect()
     };
-    assert_eq!(versions, vec![1, 2]);
+    let expected_versions: Vec<i64> =
+        (1..=second_sight_storage::migrations::CURRENT_SCHEMA_VERSION).collect();
+    assert_eq!(versions, expected_versions);
 
     let has_index: bool = raw
         .query_row(
@@ -2585,4 +2587,177 @@ fn sql_overview_helpers_return_exact_counts_missing_aggregates_and_recent_audit(
         .list_privacy_audit_recent(0)
         .expect("recent 0")
         .is_empty());
+}
+
+fn explain_query_plan_lines(conn: &Connection, sql: &str) -> Vec<String> {
+    let explain_sql = format!("EXPLAIN QUERY PLAN {sql}");
+    let mut stmt = conn.prepare(&explain_sql).expect("prepare EXPLAIN");
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(3))
+        .expect("query EXPLAIN");
+    rows.collect::<Result<Vec<_>, _>>()
+        .expect("collect EXPLAIN")
+}
+
+#[test]
+fn missing_aggregates_drives_from_sessions_excludes_empty_and_audit_uses_timestamp_index() {
+    let guard = TempDirGuard(temp_dir("v3-query-plans"));
+    let db_path = guard.0.join("second_sight.db");
+    let storage = Storage::open(&db_path).expect("abrir db");
+
+    let p_a = make_profile("editor.exe", "Editor");
+    storage.upsert_app_profile(&p_a).expect("p_a");
+    let consent = make_consent(&[p_a.id]);
+    storage.insert_consent_record(&consent).expect("consent");
+
+    let s_aggregated = make_session(consent.id, current_utc_iso());
+    let s_missing = make_session(consent.id, current_utc_iso());
+    let s_empty = make_session(consent.id, current_utc_iso());
+    storage.create_session(&s_aggregated).expect("s_aggregated");
+    storage.create_session(&s_missing).expect("s_missing");
+    storage.create_session(&s_empty).expect("s_empty");
+
+    storage
+        .insert_intervals(&[
+            ActivityInterval {
+                id: Uuid::new_v4(),
+                session_id: s_aggregated.id,
+                app_id: Some(p_a.id),
+                start_ms: 0,
+                end_ms: 5_000,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            },
+            ActivityInterval {
+                id: Uuid::new_v4(),
+                session_id: s_missing.id,
+                app_id: Some(p_a.id),
+                start_ms: 0,
+                end_ms: 4_000,
+                state: ActivityState::Active,
+                quality: ObservationQuality::Observed,
+            },
+        ])
+        .expect("intervals");
+    storage
+        .rebuild_session_aggregates(s_aggregated.id)
+        .expect("agg s_aggregated");
+
+    // Sessão vazia (0 intervalos) e sessão já agregada não devem aparecer.
+    let missing = storage
+        .list_sessions_missing_aggregates()
+        .expect("list_sessions_missing_aggregates");
+    assert_eq!(missing, vec![s_missing.id]);
+
+    for i in 0..10 {
+        storage
+            .append_privacy_audit(&format!("plan_check_{i}"), "ok", POLICY_VERSION)
+            .expect("audit");
+    }
+
+    drop(storage);
+
+    let raw = Connection::open(&db_path).expect("abrir conexão crua");
+    let missing_plan = explain_query_plan_lines(
+        &raw,
+        "SELECT s.id
+         FROM sessions s
+         WHERE NOT EXISTS (
+             SELECT 1
+             FROM session_aggregates sa
+             WHERE sa.session_id = s.id
+         )
+         AND EXISTS (
+             SELECT 1
+             FROM activity_intervals ai
+             WHERE ai.session_id = s.id
+         )",
+    );
+    let missing_plan_joined = missing_plan.join("\n").to_ascii_uppercase();
+    assert!(
+        missing_plan_joined.contains("SCAN S USING COVERING INDEX")
+            || missing_plan_joined.contains("SCAN S"),
+        "list_sessions_missing_aggregates deve dirigir a busca a partir de sessions: {missing_plan_joined}"
+    );
+    assert!(
+        !missing_plan_joined.contains("SCAN ACTIVITY_INTERVALS")
+            && !missing_plan_joined.contains("SCAN AI"),
+        "list_sessions_missing_aggregates não deve fazer scan em activity_intervals: {missing_plan_joined}"
+    );
+
+    let audit_plan = explain_query_plan_lines(
+        &raw,
+        "SELECT id, action, result, timestamp, policy_version
+         FROM privacy_audit
+         ORDER BY timestamp DESC
+         LIMIT 25",
+    );
+    let audit_plan_joined = audit_plan.join("\n").to_ascii_uppercase();
+    assert!(
+        audit_plan_joined.contains("IDX_PRIVACY_AUDIT_TIMESTAMP"),
+        "list_privacy_audit_recent deve usar idx_privacy_audit_timestamp: {audit_plan_joined}"
+    );
+    assert!(
+        !audit_plan_joined.contains("USE TEMP B-TREE FOR ORDER BY"),
+        "list_privacy_audit_recent não deve usar TEMP B-TREE para ORDER BY: {audit_plan_joined}"
+    );
+}
+
+#[test]
+fn restore_from_valid_v2_backup_upgrades_to_v3_with_privacy_audit_index() {
+    let guard = TempDirGuard(temp_dir("v2-restore"));
+    let v2_path = guard.0.join("backup_v2.db");
+    let dst_path = guard.0.join("restored_v3.db");
+
+    let (session_id, iv_id) = create_v1_backup_fixture(&v2_path);
+    {
+        let conn = Connection::open(&v2_path).expect("abrir v1 para elevar a v2");
+        conn.execute_batch(
+            second_sight_storage::migrations::ACTIVITY_INTERVALS_INDEX_MIGRATION_SQL,
+        )
+        .expect("aplicar v2");
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
+            [current_utc_iso()],
+        )
+        .expect("registrar schema v2");
+    }
+
+    let before_bytes = fs::read(&v2_path).expect("ler bytes originais v2");
+    let dst = Storage::open(&dst_path).expect("abrir destino v3");
+    dst.restore_from(&v2_path)
+        .expect("restauração de backup v2 legítimo deve migrar para v3");
+
+    assert_eq!(
+        before_bytes,
+        fs::read(&v2_path).expect("ler bytes v2 pós-restore"),
+        "backup v2 em disco não pode ser modificado durante restore"
+    );
+    let restored_intervals = dst
+        .list_intervals(session_id)
+        .expect("listar intervalos restaurados de v2");
+    assert_eq!(restored_intervals.len(), 1);
+    assert_eq!(restored_intervals[0].id, iv_id);
+    drop(dst);
+
+    let raw_dst = Connection::open(&dst_path).expect("abrir destino cru v3");
+    let max_version: i64 = raw_dst
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+            r.get(0)
+        })
+        .expect("ler max version");
+    assert_eq!(max_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 3);
+
+    let has_audit_index: bool = raw_dst
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_privacy_audit_timestamp')",
+            [],
+            |r| r.get(0),
+        )
+        .expect("checar índice idx_privacy_audit_timestamp");
+    assert!(
+        has_audit_index,
+        "backup v2 restaurado deve receber índice v3 idx_privacy_audit_timestamp"
+    );
 }

@@ -244,7 +244,8 @@ function CommandPaletteDialog({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fechar busca rápida"
+            aria-label="Esc — Fechar busca rápida"
+            aria-keyshortcuts="Escape"
             className="font-mono-tabular rounded border px-1.5 py-0.5 text-[11px]"
             style={{ borderColor: "var(--border-control)", color: "var(--text-2)" }}
           >

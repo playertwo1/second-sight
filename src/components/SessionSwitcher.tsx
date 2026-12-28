@@ -1,3 +1,4 @@
+import { formatSessionStateLabel } from "./format";
 import type { StoredSessionSummaryDto } from "../ipc/types";
 
 export const FIXTURE_DEMO_SESSION_ID = "00000000-0000-4000-8000-0000000000d0";
@@ -19,7 +20,7 @@ function formatSessionOptionLabel(session: StoredSessionSummaryDto, isLatest: bo
       });
   const demoTag = session.id === FIXTURE_DEMO_SESSION_ID ? " · Demo" : "";
   const latestTag = isLatest ? " (Mais recente)" : "";
-  return `${dateLabel} · ${session.state}${demoTag}${latestTag}`;
+  return `${dateLabel} · ${formatSessionStateLabel(session.state)}${demoTag}${latestTag}`;
 }
 
 export function SessionSwitcher({

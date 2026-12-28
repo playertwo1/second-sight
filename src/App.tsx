@@ -365,6 +365,7 @@ export default function App() {
 
   const handleSelectSession = useCallback(
     async (nextSessionId: string | null) => {
+      const previousSessionId = selectedSessionIdRef.current;
       selectedSessionIdRef.current = nextSessionId;
       setSelectedSessionId(nextSessionId);
       setBusyAction(true);
@@ -380,6 +381,8 @@ export default function App() {
         setOpportunities(nextOpps);
         setSelectedOpportunityId(nextOpps[0]?.id ?? null);
       } catch (err) {
+        selectedSessionIdRef.current = previousSessionId;
+        setSelectedSessionId(previousSessionId);
         reportActionError(err);
       } finally {
         setBusyAction(false);
@@ -566,13 +569,27 @@ export default function App() {
     }
   }, [refreshAll, reportActionError]);
 
+  const handleClearExportPreview = useCallback(() => {
+    setActiveExportPreview(null);
+  }, []);
+
   const handleGenerateExportPreview = useCallback(
-    async (format: ExportFormat, destination: string, includePlans: boolean) => {
+    async (
+      format: ExportFormat,
+      destination: string,
+      includePlans: boolean,
+      sessionIds?: string[],
+    ) => {
       setBusyAction(true);
       dismissError();
       setActiveExportReceipt(null);
       try {
-        const nextPreview = await exportPreview({ format, destination, includePlans });
+        const nextPreview = await exportPreview({
+          format,
+          destination,
+          includePlans,
+          sessionIds: includePlans ? null : (sessionIds ?? null),
+        });
         setActiveExportPreview(nextPreview);
       } catch (err) {
         reportActionError(err);
@@ -831,6 +848,8 @@ export default function App() {
           <OpportunitiesPage
             opportunities={opportunities}
             selectedOpportunityId={selectedOpportunityId}
+            storedSessions={storedSessions}
+            selectedSessionId={selectedSessionId}
             busyAction={busyAction}
             onSelectOpportunity={setSelectedOpportunityId}
             onOpenReview={(id) => {
@@ -839,6 +858,7 @@ export default function App() {
               setActiveScreen("review");
             }}
             onLoadDemo={() => void handleLoadDemo()}
+            onSelectSession={onSelectSession}
             onNavigate={handleNavigate}
           />
         )}
@@ -881,12 +901,14 @@ export default function App() {
           <ReportsPage
             key={reportsIncludePlans ? "plans" : "sessions"}
             kpis={kpis}
+            storedSessions={storedSessions}
             exportPreview={activeExportPreview}
             exportReceipt={activeExportReceipt}
             defaultIncludePlans={reportsIncludePlans}
             busyAction={busyAction}
             onGeneratePreview={handleGenerateExportPreview}
             onConfirmExport={handleConfirmExport}
+            onClearPreview={handleClearExportPreview}
             onLoadDemo={() => void handleLoadDemo()}
           />
         )}
