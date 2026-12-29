@@ -213,7 +213,7 @@ export function SettingsPage({
           className="font-mono-tabular text-[11px] uppercase tracking-widest"
           style={{ color: "var(--text-3)" }}
         >
-          Tela 11 · Ajustes e diagnóstico
+          Ajustes e diagnóstico
         </p>
         <h1 className="font-display mt-1 text-2xl font-semibold" style={{ color: "var(--text-1)" }}>
           Desempenho, acessibilidade e Doctor

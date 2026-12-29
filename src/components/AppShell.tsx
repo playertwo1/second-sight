@@ -113,10 +113,11 @@ export function AppShell({
             type="button"
             onClick={onOpenPalette}
             className="btn-secondary flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs"
-            aria-label="Buscar ou ir para… (Ctrl+K)"
+            aria-keyshortcuts="Control+K"
           >
             <span style={{ color: "var(--text-2)" }}>Buscar ou ir para…</span>
             <kbd
+              aria-hidden="true"
               className="font-mono-tabular rounded border px-1.5 py-0.5 text-[10px]"
               style={{ borderColor: "var(--border-strong)", color: "var(--text-3)" }}
             >

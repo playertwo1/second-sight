@@ -240,7 +240,7 @@ export function OpportunityDetailPage({
                 const xAlt = 90 + (trial.alternative_ms / maxMs) * 400;
                 const delta = trial.baseline_ms - trial.alternative_ms;
                 const lineColor = !trial.comparable
-                  ? "#5D6370"
+                  ? "var(--text-3)"
                   : delta > 0
                     ? "#38C985"
                     : delta < 0

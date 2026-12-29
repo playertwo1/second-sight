@@ -470,12 +470,17 @@ impl Storage {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT DISTINCT ai.session_id
-                 FROM activity_intervals ai
+                "SELECT s.id
+                 FROM sessions s
                  WHERE NOT EXISTS (
                      SELECT 1
                      FROM session_aggregates sa
-                     WHERE sa.session_id = ai.session_id
+                     WHERE sa.session_id = s.id
+                 )
+                 AND EXISTS (
+                     SELECT 1
+                     FROM activity_intervals ai
+                     WHERE ai.session_id = s.id
                  )",
             )
             .map_err(|e| map_sqlite_err(&e))?;

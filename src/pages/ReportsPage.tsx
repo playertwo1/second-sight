@@ -32,6 +32,7 @@ interface ReportsPageProps {
   ) => Promise<void>;
   onInvalidatePreview?: () => void;
   onConfirmExport: (previewId: string) => Promise<void>;
+  onClearPreview?: () => void;
   onLoadDemo: () => void;
 }
 
@@ -106,6 +107,7 @@ export function ReportsPage({
   onGeneratePreview,
   onInvalidatePreview,
   onConfirmExport,
+  onClearPreview,
   onLoadDemo,
 }: ReportsPageProps) {
   const [format, setFormat] = useState<ExportFormat>("markdown");
@@ -115,6 +117,7 @@ export function ReportsPage({
   const [hasCustomizedSessions, setHasCustomizedSessions] = useState(false);
   const [destination, setDestination] = useState(DEFAULT_EXPORT_DESTINATION);
   const [pickerNotice, setPickerNotice] = useState<string | null>(null);
+  const [previewInvalidatedNotice, setPreviewInvalidatedNotice] = useState<string | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const userEditedDestinationRef = useRef(false);
   const formatRef = useRef<ExportFormat>(format);
@@ -143,10 +146,19 @@ export function ReportsPage({
     sessionScopeMode === "custom" &&
     effectiveSelectedSessionIds.length === 0;
 
+  const triggerPreviewInvalidation = () => {
+    if (exportPreview) {
+      setPreviewInvalidatedNotice(
+        "Parâmetros alterados — gere um novo preview antes de confirmar a exportação.",
+      );
+    }
+    (onInvalidatePreview ?? onClearPreview)?.();
+  };
+
   const handleChangeIncludePlans = (nextIncludePlans: boolean) => {
     if (nextIncludePlans === includePlans) return;
     setIncludePlans(nextIncludePlans);
-    onInvalidatePreview?.();
+    triggerPreviewInvalidation();
   };
 
   const handleChangeSessionScopeMode = (nextMode: SessionScopeMode) => {
@@ -156,7 +168,7 @@ export function ReportsPage({
       setSelectedSessionIds(storedSessionIds);
       setHasCustomizedSessions(true);
     }
-    onInvalidatePreview?.();
+    triggerPreviewInvalidation();
   };
 
   const handleToggleSessionId = (sessionId: string) => {
@@ -168,26 +180,26 @@ export function ReportsPage({
       }
       return [...pruned, sessionId];
     });
-    onInvalidatePreview?.();
+    triggerPreviewInvalidation();
   };
 
   const handleSelectAllSessions = () => {
     setHasCustomizedSessions(true);
     setSelectedSessionIds(storedSessionIds);
-    onInvalidatePreview?.();
+    triggerPreviewInvalidation();
   };
 
   const handleExcludeDemoSessions = () => {
     setHasCustomizedSessions(true);
     setSelectedSessionIds(storedSessionIds.filter((id) => id !== FIXTURE_DEMO_SESSION_ID));
-    onInvalidatePreview?.();
+    triggerPreviewInvalidation();
   };
 
   const handleSelectCurrentSessionOnly = () => {
     if (!selectedSessionId || !storedSessionIdSet.has(selectedSessionId)) return;
     setHasCustomizedSessions(true);
     setSelectedSessionIds([selectedSessionId]);
-    onInvalidatePreview?.();
+    triggerPreviewInvalidation();
   };
 
   useEffect(() => {
@@ -210,7 +222,7 @@ export function ReportsPage({
     setFormat(nextFormat);
     formatRef.current = nextFormat;
     setDestination((prev) => replaceDestinationExtension(prev, nextFormat));
-    onInvalidatePreview?.();
+    triggerPreviewInvalidation();
   };
 
   const handlePickDestination = async () => {
@@ -235,7 +247,7 @@ export function ReportsPage({
           setFormat(inferred);
           formatRef.current = inferred;
         }
-        onInvalidatePreview?.();
+        triggerPreviewInvalidation();
       }
     } catch (err) {
       setPickerNotice(parseIpcError(err));
@@ -338,7 +350,7 @@ export function ReportsPage({
             </span>
           ) : (
             <span className="text-[11px]" style={{ color: "var(--text-3)" }}>
-              Passe o cursor para ler detalhes
+              Passe o cursor ou use Tab para ler detalhes
             </span>
           )}
         </div>
@@ -355,7 +367,7 @@ export function ReportsPage({
               return (
                 <g key={pct}>
                   <line x1="40" y1={y} x2="560" y2={y} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
-                  <text x="10" y={y + 4} fill="#5D6370" fontSize="10" fontFamily="Cascadia Mono, Consolas, monospace">
+                  <text x="10" y={y + 4} fill="var(--text-3)" fontSize="10" fontFamily="Cascadia Mono, Consolas, monospace">
                     {pct}%
                   </text>
                 </g>
@@ -372,8 +384,13 @@ export function ReportsPage({
               return (
                 <g
                   key={point.label}
+                  role="img"
+                  tabIndex={0}
+                  aria-label={`${point.label}: ${formatDurationMinutes(point.active_ms)} ativo, ${point.coverage_pct}% cobertura`}
                   onMouseEnter={() => setHoveredIdx(idx)}
                   onMouseLeave={() => setHoveredIdx(null)}
+                  onFocus={() => setHoveredIdx(idx)}
+                  onBlur={() => setHoveredIdx(null)}
                 >
                   <rect x={x} y={y} width={barW} height={Math.max(4, barH)} rx={4} fill="#6C8CFF" opacity={hoveredIdx === idx ? 1 : 0.72} />
                   <text x={x + barW / 2} y="160" textAnchor="middle" fill="#9298A6" fontSize="10" fontFamily="Cascadia Mono, Consolas, monospace">
@@ -638,7 +655,7 @@ export function ReportsPage({
                 onChange={(e) => {
                   userEditedDestinationRef.current = true;
                   setDestination(e.target.value);
-                  onInvalidatePreview?.();
+                  triggerPreviewInvalidation();
                 }}
                 aria-label="Destino local do arquivo"
                 data-testid="export-destination-input"
@@ -678,12 +695,13 @@ export function ReportsPage({
                 <button
                   key={fmt}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => handleSelectFormat(fmt)}
                   className="font-mono-tabular rounded-lg px-3 py-1.5 text-xs uppercase"
                   style={{
                     backgroundColor: active ? "var(--bg-surface-2)" : "transparent",
                     color: active ? "var(--text-1)" : "var(--text-2)",
-                    border: active ? "1px solid var(--accent)" : "1px solid var(--border)",
+                    border: active ? "1px solid var(--accent)" : "1px solid var(--border-control)",
                   }}
                 >
                   .{fmt === "markdown" ? "md" : fmt}
@@ -695,6 +713,7 @@ export function ReportsPage({
               type="button"
               disabled={busyAction || !destination.trim() || isCustomSelectionEmpty}
               onClick={() => {
+                setPreviewInvalidatedNotice(null);
                 const sessionIdsToExport =
                   includePlans || sessionScopeMode === "all"
                     ? null
@@ -711,6 +730,17 @@ export function ReportsPage({
               Gerar preview de exportação
             </button>
           </div>
+
+          {previewInvalidatedNotice && !exportPreview && (
+            <p
+              role="status"
+              data-testid="export-preview-invalidated-notice"
+              className="text-xs"
+              style={{ color: "var(--warn)" }}
+            >
+              {previewInvalidatedNotice}
+            </p>
+          )}
         </div>
 
         {exportPreview && (
@@ -742,14 +772,32 @@ export function ReportsPage({
               {exportPreview.payload_minimal}
             </pre>
 
-            <button
-              type="button"
-              disabled={busyAction}
-              onClick={() => void onConfirmExport(exportPreview.preview_id)}
-              className="btn-primary rounded-lg px-4 py-2 text-xs"
-            >
-              Confirmar exportação
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => {
+                  setPreviewInvalidatedNotice(null);
+                  void onConfirmExport(exportPreview.preview_id);
+                }}
+                className="btn-primary rounded-lg px-4 py-2 text-xs"
+              >
+                Confirmar exportação
+              </button>
+              {(onClearPreview || onInvalidatePreview) && (
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => {
+                    setPreviewInvalidatedNotice(null);
+                    (onClearPreview ?? onInvalidatePreview)?.();
+                  }}
+                  className="btn-secondary rounded-lg px-4 py-2 text-xs"
+                >
+                  Cancelar preview
+                </button>
+              )}
+            </div>
           </div>
         )}
 

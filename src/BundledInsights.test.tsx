@@ -11,8 +11,10 @@ import { AutomationsPage } from "./pages/AutomationsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { NewSessionPage } from "./pages/NewSessionPage";
 import { OnboardingPage } from "./pages/OnboardingPage";
+import { OpportunitiesPage } from "./pages/OpportunitiesPage";
 import { OpportunityDetailPage } from "./pages/OpportunityDetailPage";
 import { ReportsPage } from "./pages/ReportsPage";
+import { ShortcutsPage } from "./pages/ShortcutsPage";
 import type {
   AutomationPlanDto,
   DashboardSummaryDto,
@@ -415,7 +417,7 @@ describe("Bundled Active Insights — A11y, Idle Timeout & Session Switcher", ()
     fireEvent.click(screen.getByRole("button", { name: /Privacidade/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Excluir dados locais…" }));
     const deleteDialog = await screen.findByRole("dialog", { name: "Confirmar exclusão em cascata" });
-    fireEvent.click(within(deleteDialog).getByRole("button", { name: "Por sessão" }));
+    fireEvent.click(within(deleteDialog).getByRole("radio", { name: "Por sessão" }));
     const sessionSelect = within(deleteDialog).getByRole("combobox", {
       name: "Sessão armazenada para excluir",
     });
@@ -709,6 +711,231 @@ describe("Bundled Active Insights — A11y, Idle Timeout & Session Switcher", ()
     unmountActivity();
   });
 
+  it("invalida preview de exportação ao alterar opções, suporta Cancelar preview e seleção seletiva de sessões", async () => {
+    const realSessionId = "11111111-1111-4000-8000-000000000001";
+    const demoSessionId = "00000000-0000-4000-8000-0000000000d0";
+    setIpcTransport(
+      createMockIpcTransport({
+        preloadFixture: true,
+        seedSessions: [
+          {
+            session: {
+              id: realSessionId,
+              started_at: "2026-12-23T14:00:00Z",
+              ended_at: "2026-12-23T14:30:00Z",
+              state: "OFF",
+            },
+            intervals: [
+              {
+                id: "iv-real-1",
+                session_id: realSessionId,
+                app_id: "mock-code",
+                app_key: "code",
+                app_label: "VS Code",
+                start_ms: 0,
+                end_ms: 300_000,
+                duration_ms: 300_000,
+                state: "active",
+                quality: "observed",
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Relatórios/ }));
+
+    // 1. Gera preview com todas as sessões (2 registros).
+    fireEvent.click(await screen.findByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByText(/2 registro\(s\)/)).toBeTruthy();
+    });
+
+    // 2. Alterar formato limpa o preview ativo e exibe aviso de invalidação.
+    fireEvent.click(screen.getByRole("button", { name: ".json" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Confirmar exportação" })).toBeNull();
+      expect(screen.getByTestId("export-preview-invalidated-notice")).toBeTruthy();
+    });
+
+    // 3. Selecionar sessões + Excluir demo exporta apenas a sessão real (1 registro, sem demoSessionId).
+    fireEvent.click(screen.getByRole("radio", { name: "Selecionar sessões" }));
+    fireEvent.click(screen.getByRole("button", { name: "Excluir demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByText(/1 registro\(s\)/)).toBeTruthy();
+    });
+    const jsonPreviewEl = screen.getByRole("button", { name: "Confirmar exportação" })
+      .closest("div")?.parentElement;
+    expect(jsonPreviewEl?.textContent).toContain(realSessionId);
+    expect(jsonPreviewEl?.textContent).not.toContain(demoSessionId);
+
+    // 4. Botão Cancelar preview descarta o card de preview sem erro.
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar preview" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Confirmar exportação" })).toBeNull();
+    });
+
+    // 5. Seleção manual permite selecionar apenas a sessão demo e invalida preview ao alterar destino.
+    fireEvent.click(screen.getByRole("button", { name: "Selecionar todas" }));
+    const checkboxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+    expect(checkboxes.length).toBe(2);
+    // Desmarca a sessão real (mais recente, índice 0) mantendo apenas a demo.
+    fireEvent.click(checkboxes[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Gerar preview de exportação" }));
+    await waitFor(() => {
+      expect(screen.getByText(/1 registro\(s\)/)).toBeTruthy();
+    });
+    const destInput = screen.getByTestId("export-destination-input");
+    fireEvent.change(destInput, { target: { value: "C:\\Users\\Public\\Documents\\custom.json" } });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Confirmar exportação" })).toBeNull();
+      expect(screen.getByTestId("export-preview-invalidated-notice")).toBeTruthy();
+    });
+  });
+
+  it("faz rollback de selectedSessionId ao falhar troca de sessão e exibe SessionSwitcher em Oportunidades", async () => {
+    const newerId = "22222222-2222-4000-8000-000000000001";
+    const olderId = "22222222-2222-4000-8000-000000000002";
+    let failOlderSwitch = true;
+
+    const baseMock = createMockIpcTransport({
+      seedSessions: [
+        {
+          session: {
+            id: newerId,
+            started_at: "2026-12-23T15:00:00Z",
+            ended_at: "2026-12-23T15:30:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "iv-newer",
+              session_id: newerId,
+              app_id: "mock-code",
+              app_key: "code",
+              app_label: "VS Code",
+              start_ms: 0,
+              end_ms: 60_000,
+              duration_ms: 60_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+          opportunities: [
+            {
+              id: "opp-newer",
+              session_id: newerId,
+              rule_key: "R01",
+              rule_version: 1,
+              kind: "r01_pair_alternation",
+              hypothesis: "Hipótese da sessão mais recente",
+              confidence: "low",
+              status: "needs_confirmation",
+              observation_kind: "authorized_app_transitions",
+              evidence_id: "ev-newer",
+              interval_count: 4,
+              count: 3,
+              window_ms: 300_000,
+              coverage_bps: 9000,
+              coverage_pct: 90,
+              bounded_range: "0..60000ms",
+              limitation: "O que não sabemos: apenas metadados.",
+              next_action: "Confirmar.",
+              created_at: "2026-12-23T15:30:00Z",
+              review_note: null,
+              review_verdict: null,
+            },
+          ],
+        },
+        {
+          session: {
+            id: olderId,
+            started_at: "2026-12-22T09:00:00Z",
+            ended_at: "2026-12-22T09:30:00Z",
+            state: "OFF",
+          },
+          intervals: [
+            {
+              id: "iv-older",
+              session_id: olderId,
+              app_id: "mock-figma",
+              app_key: "figma",
+              app_label: "Figma",
+              start_ms: 0,
+              end_ms: 60_000,
+              duration_ms: 60_000,
+              state: "active",
+              quality: "observed",
+            },
+          ],
+          opportunities: [
+            {
+              id: "opp-older",
+              session_id: olderId,
+              rule_key: "R02",
+              rule_version: 1,
+              kind: "r02_short_returns",
+              hypothesis: "Hipótese da sessão histórica",
+              confidence: "low",
+              status: "needs_confirmation",
+              observation_kind: "authorized_short_returns",
+              evidence_id: "ev-older",
+              interval_count: 5,
+              count: 4,
+              window_ms: 300_000,
+              coverage_bps: 9000,
+              coverage_pct: 90,
+              bounded_range: "0..60000ms",
+              limitation: "O que não sabemos: apenas metadados.",
+              next_action: "Confirmar.",
+              created_at: "2026-12-22T09:30:00Z",
+              review_note: null,
+              review_verdict: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    setIpcTransport({
+      async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+        if (
+          failOlderSwitch &&
+          command === "activity_get_dashboard_summary" &&
+          args?.sessionId === olderId
+        ) {
+          throw { code: "STORAGE_FULL", message: "Falha simulada ao carregar sessão histórica" };
+        }
+        return baseMock.invoke<T>(command, args);
+      },
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Oportunidades/ }));
+
+    const switcher = (await screen.findByTestId("session-switcher-select")) as HTMLSelectElement;
+    expect(switcher.value).toBe(newerId);
+    expect(screen.getAllByText("Hipótese da sessão mais recente").length).toBeGreaterThan(0);
+
+    // Tentativa que falha: seletor faz rollback para newerId e exibe alerta.
+    fireEvent.change(switcher, { target: { value: olderId } });
+    await waitFor(() => {
+      expect(screen.getByText(/Falha simulada ao carregar sessão histórica/)).toBeTruthy();
+    });
+    expect(switcher.value).toBe(newerId);
+
+    // Tentativa bem-sucedida atualiza oportunidades para a sessão histórica.
+    failOlderSwitch = false;
+    fireEvent.change(switcher, { target: { value: olderId } });
+    await waitFor(() => {
+      expect(screen.getAllByText("Hipótese da sessão histórica").length).toBeGreaterThan(0);
+    });
+    expect(switcher.value).toBe(olderId);
+  });
+
   it("filtra ActivityPage por aplicativo permitido e duração mínima de forma sincronizada entre swimlanes e tabela, com reset de estado vazio e troca de sessão", () => {
     const sessionAIntervals: IntervalDto[] = [
       {
@@ -903,6 +1130,218 @@ describe("Bundled Active Insights — A11y, Idle Timeout & Session Switcher", ()
     expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 2 de 3");
     fireEvent.change(screen.getByTestId("activity-app-filter"), { target: { value: "code" } });
     expect(screen.getByTestId("activity-pagination-status").textContent).toContain("Página 1 de 2");
+  });
+
+  it("atende aos 5 critérios WCAG 2.2 restantes (SC 2.5.3, SVG contrast, foco em barras de ReportsPage, aria-pressed/aria-current)", async () => {
+    setIpcTransport(createMockIpcTransport({ preloadFixture: true }));
+    const { unmount } = render(<App />);
+
+    // SC 2.5.3: AppShell search button tem nome acessível igual ao texto visível e kbd oculto.
+    const searchBtn = screen.getByRole("button", { name: "Buscar ou ir para…" });
+    expect(searchBtn.getAttribute("aria-keyshortcuts")).toBe("Control+K");
+    const kbd = searchBtn.querySelector("kbd");
+    expect(kbd?.getAttribute("aria-hidden")).toBe("true");
+
+    // SC 2.5.3: CommandPalette close button inclui 'Esc' no nome acessível.
+    fireEvent.click(searchBtn);
+    const closeBtn = await screen.findByRole("button", { name: /^Esc/ });
+    expect(closeBtn.getAttribute("aria-keyshortcuts")).toBe("Escape");
+    fireEvent.click(closeBtn);
+    unmount();
+
+    // ReportsPage: barras focáveis por teclado com aria-label, sem #5D6370, e botões de formato com aria-pressed.
+    const kpisWithSeries: WeeklyReportKpisDto = {
+      ...EMPTY_KPIS,
+      sessions_count: 1,
+      total_active_ms: 1_800_000,
+      average_coverage_pct: 92,
+      daily_series: [
+        {
+          label: "S1",
+          active_ms: 1_800_000,
+          idle_ms: 120_000,
+          unobserved_ms: 0,
+          coverage_pct: 92,
+        },
+      ],
+      data_source: "fixture_demo",
+    };
+    const { container: reportsContainer, unmount: unmountReports } = render(
+      <ReportsPage
+        kpis={kpisWithSeries}
+        exportPreview={null}
+        exportReceipt={null}
+        busyAction={false}
+        onGeneratePreview={vi.fn(async () => undefined)}
+        onConfirmExport={vi.fn(async () => undefined)}
+        onLoadDemo={vi.fn()}
+      />,
+    );
+    expect(reportsContainer.innerHTML).not.toContain("#5D6370");
+    const barGroup = screen.getByRole("img", { name: /S1: 30 min ativo, 92% cobertura/ });
+    expect(barGroup.getAttribute("tabindex")).toBe("0");
+    fireEvent.focus(barGroup);
+    expect(screen.getByText(/S1: 30 min ativo · 92% cobertura/)).toBeTruthy();
+
+    const mdBtn = screen.getByRole("button", { name: ".md" });
+    const jsonBtn = screen.getByRole("button", { name: ".json" });
+    expect(mdBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(jsonBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(jsonBtn);
+    expect(jsonBtn.getAttribute("aria-pressed")).toBe("true");
+    unmountReports();
+
+    // OpportunitiesPage: aria-pressed nos filtros e aria-current no card selecionado.
+    const opps: OpportunityDto[] = [
+      {
+        id: "o1",
+        session_id: "s1",
+        rule_key: "R01",
+        rule_version: 1,
+        kind: "r01_pair_alternation",
+        hypothesis: "Hipótese 1",
+        confidence: "low",
+        status: "needs_confirmation",
+        observation_kind: "authorized_app_transitions",
+        evidence_id: "e1",
+        interval_count: 4,
+        count: 3,
+        window_ms: 300_000,
+        coverage_bps: 9000,
+        coverage_pct: 90,
+        bounded_range: "0..1000",
+        limitation: "Limitado",
+        next_action: "Confirmar",
+        created_at: "2026-12-22T09:00:00Z",
+        review_note: null,
+        review_verdict: null,
+      },
+      {
+        id: "o2",
+        session_id: "s1",
+        rule_key: "R02",
+        rule_version: 1,
+        kind: "r02_short_returns",
+        hypothesis: "Hipótese 2",
+        confidence: "low",
+        status: "actionable",
+        observation_kind: "authorized_short_returns",
+        evidence_id: "e2",
+        interval_count: 5,
+        count: 4,
+        window_ms: 300_000,
+        coverage_bps: 9000,
+        coverage_pct: 90,
+        bounded_range: "0..1000",
+        limitation: "Limitado",
+        next_action: "Confirmar",
+        created_at: "2026-12-22T09:00:00Z",
+        review_note: null,
+        review_verdict: "useful",
+      },
+    ];
+    const { unmount: unmountOpps } = render(
+      <OpportunitiesPage
+        opportunities={opps}
+        selectedOpportunityId="o1"
+        busyAction={false}
+        onSelectOpportunity={vi.fn()}
+        onOpenReview={vi.fn()}
+        onLoadDemo={vi.fn()}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /Todas \(2\)/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /Hipótese 1/ }).getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("button", { name: /Hipótese 2/ }).getAttribute("aria-current")).toBeNull();
+    unmountOpps();
+
+    // ShortcutsPage: aria-current no item selecionado.
+    const { unmount: unmountShortcuts } = render(
+      <ShortcutsPage
+        shortcuts={[
+          {
+            item: {
+              id: "sc-1",
+              app_id: "mock-editor",
+              version_range: "1.90",
+              layout: "any",
+              action: "abrir_paleta",
+              chord: "Ctrl+Shift+P",
+              docs_url: "https://code.visualstudio.com",
+              verified_at: "2026-12-22T00:00:00Z",
+            },
+            platform: "windows-11",
+            learned: false,
+            practice_count: 0,
+          },
+          {
+            item: {
+              id: "sc-2",
+              app_id: "mock-editor",
+              version_range: "1.90",
+              layout: "any",
+              action: "buscar_arquivo",
+              chord: "Ctrl+P",
+              docs_url: "https://code.visualstudio.com",
+              verified_at: "2026-12-22T00:00:00Z",
+            },
+            platform: "windows-11",
+            learned: false,
+            practice_count: 0,
+          },
+        ]}
+        busyAction={false}
+        onSearch={vi.fn()}
+        onMarkLearned={vi.fn(async () => undefined)}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /abrir paleta/ }).getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("button", { name: /buscar arquivo/ }).getAttribute("aria-current")).toBeNull();
+    unmountShortcuts();
+  });
+
+  it("localiza estados de sessão, remove prefixos Tela 10/11 e usa radiogroup com roving focus no escopo de exclusão", async () => {
+    setIpcTransport(createMockIpcTransport({ preloadFixture: true }));
+    render(<App />);
+
+    // SessionSwitcher no Dashboard mostra 'Desligado' em vez de 'OFF' cru.
+    const switcher = (await screen.findByTestId("session-switcher-select")) as HTMLSelectElement;
+    expect(switcher.options[0].text).toContain("Desligado");
+    expect(switcher.options[0].text).not.toContain("· OFF");
+
+    // SettingsPage não mostra prefixo 'Tela 11'.
+    fireEvent.click(screen.getByRole("button", { name: /Ajustes/ }));
+    expect(await screen.findByText("Ajustes e diagnóstico")).toBeTruthy();
+    expect(screen.queryByText(/Tela 11/)).toBeNull();
+
+    // PrivacyPage não mostra prefixo 'Tela 10', usa radiogroup no modal de exclusão e rótulo localizado.
+    fireEvent.click(screen.getByRole("button", { name: /Privacidade/ }));
+    expect(await screen.findByText("Privacidade e ciclo de dados")).toBeTruthy();
+    expect(screen.queryByText(/Tela 10/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Excluir dados locais…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar exclusão em cascata" });
+    const radiogroup = within(dialog).getByRole("radiogroup", { name: "Escolha o escopo:" });
+    expect(radiogroup.className).toContain("grid-cols-1");
+    expect(radiogroup.className).toContain("sm:grid-cols-3");
+
+    const allDataRadio = within(radiogroup).getByRole("radio", { name: "Apagar tudo" });
+    const bySessionRadio = within(radiogroup).getByRole("radio", { name: "Por sessão" });
+    expect(allDataRadio.getAttribute("aria-checked")).toBe("true");
+    expect(bySessionRadio.getAttribute("aria-checked")).toBe("false");
+
+    // Roving focus via ArrowRight envolve para 'Por sessão'.
+    allDataRadio.focus();
+    fireEvent.keyDown(allDataRadio, { key: "ArrowRight" });
+    expect(bySessionRadio.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(bySessionRadio);
+
+    const sessionSelect = (await within(dialog).findByRole("combobox", {
+      name: "Sessão armazenada para excluir",
+    })) as HTMLSelectElement;
+    expect(sessionSelect.options[0].text).toContain("Desligado");
+    expect(sessionSelect.options[0].text).not.toContain("· OFF");
   });
 
   it("permite exportar todas as sessões (sessionIds=null), escolher subconjunto, excluir demo e bloqueia seleção vazia na ReportsPage", async () => {

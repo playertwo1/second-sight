@@ -521,7 +521,10 @@ pub(crate) fn create_export_preview(
         }
         let mut parsed = Vec::with_capacity(raw_ids.len());
         for raw in raw_ids {
-            parsed.push(parse_uuid(&raw, "session_id")?);
+            let id = parse_uuid(&raw, "session_id")?;
+            if !parsed.contains(&id) {
+                parsed.push(id);
+            }
         }
         ExportSelection::Sessions(parsed)
     } else if !sessions.is_empty() {
