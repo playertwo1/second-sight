@@ -1,7 +1,7 @@
 {
   "name": "second-sight",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Second Sight — interface React/TypeScript/Tailwind do shell Tauri v2",
   "type": "module",
   "license": "MIT",
