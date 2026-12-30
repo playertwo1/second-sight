@@ -13,6 +13,7 @@ import { NewSessionPage } from "./pages/NewSessionPage";
 import { OnboardingPage } from "./pages/OnboardingPage";
 import { OpportunitiesPage } from "./pages/OpportunitiesPage";
 import { OpportunityDetailPage } from "./pages/OpportunityDetailPage";
+import { PrivacyPage } from "./pages/PrivacyPage";
 import { ReportsPage } from "./pages/ReportsPage";
 import { ShortcutsPage } from "./pages/ShortcutsPage";
 import type {
@@ -1760,5 +1761,138 @@ describe("Bundled Active Insights — A11y, Idle Timeout & Session Switcher", ()
       expect(screen.getByTestId("export-preview-sha256")).toBeTruthy();
       expect(screen.getByText(/2 registro\(s\)/)).toBeTruthy();
     });
+  });
+
+  it("expõe live region no recibo, grupo de formato, controles legíveis, swimlanes focáveis e scope='col' em Relatórios, Atividade e Privacidade", async () => {
+    const displayedSessionId = "33333333-3333-4000-8000-000000000001";
+
+    // 1. ReportsPage: export-receipt live region, format group, quick-select sizing, Exibida/Demo badges
+    const { unmount: unmountReports } = render(
+      <ReportsPage
+        kpis={EMPTY_KPIS}
+        exportPreview={null}
+        exportReceipt={{
+          export_id: "exp-1",
+          format: "json",
+          destination: "C:\\Users\\Public\\Documents\\relatorio.json",
+          payload_hash_sha256: "abc123def456",
+          exported_at: "2026-12-30T10:00:00Z",
+          status: "completed",
+        }}
+        storedSessions={[
+          {
+            id: displayedSessionId,
+            started_at: "2026-12-29T09:00:00Z",
+            ended_at: "2026-12-29T09:30:00Z",
+            state: "OFF",
+          },
+          {
+            id: FIXTURE_DEMO_SESSION_ID,
+            started_at: "2026-12-28T09:00:00Z",
+            ended_at: "2026-12-28T09:30:00Z",
+            state: "OFF",
+          },
+        ]}
+        selectedSessionId={displayedSessionId}
+        busyAction={false}
+        onGeneratePreview={vi.fn(async () => {})}
+        onConfirmExport={vi.fn(async () => {})}
+        onLoadDemo={vi.fn()}
+      />,
+    );
+
+    const receipt = screen.getByTestId("export-receipt");
+    expect(receipt.getAttribute("role")).toBe("status");
+    expect(receipt.getAttribute("aria-live")).toBe("polite");
+
+    const formatGroup = screen.getByRole("group", { name: "Formato de exportação" });
+    expect(within(formatGroup).getByRole("button", { name: ".md" })).toBeTruthy();
+    expect(within(formatGroup).getByRole("button", { name: ".json" })).toBeTruthy();
+    expect(within(formatGroup).getByRole("button", { name: ".csv" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Selecionar sessões" }));
+    for (const label of ["Selecionar todas", "Excluir demo", "Apenas sessão exibida"]) {
+      const btn = screen.getByRole("button", { name: label });
+      expect(btn.className).toContain("py-1.5");
+      expect(btn.className).toContain("px-3");
+      expect(btn.className).toContain("text-xs");
+    }
+    expect(screen.getByText("Exibida").className).toContain("text-xs");
+    expect(screen.getByText("Demo").className).toContain("text-xs");
+    unmountReports();
+
+    // 2. ActivityPage: focusable swimlane blocks with role/aria-label/focus-visible, pagination padding, and th scope="col"
+    const paginatedIntervals: IntervalDto[] = Array.from({ length: 55 }, (_, idx) => {
+      const isUnobs = idx === 53;
+      const isIdle = idx === 54;
+      return {
+        id: `a11y-iv-${idx}`,
+        session_id: displayedSessionId,
+        app_id: isUnobs || isIdle ? null : "mock-code",
+        app_key: isUnobs || isIdle ? null : "code",
+        app_label: isUnobs || isIdle ? null : "VS Code",
+        start_ms: idx * 10_000,
+        end_ms: (idx + 1) * 10_000,
+        duration_ms: 10_000,
+        state: isUnobs ? "unobserved" : isIdle ? "idle" : "active",
+        quality: isUnobs ? "gap" : isIdle ? "estimated_idle" : "observed",
+      };
+    });
+
+    const { unmount: unmountActivity } = render(
+      <ActivityPage
+        intervals={paginatedIntervals}
+        dataSource="session"
+        busyAction={false}
+        onLoadDemo={vi.fn()}
+      />,
+    );
+
+    const blocks = screen.getAllByTestId("swimlane-block");
+    expect(blocks.length).toBeGreaterThan(0);
+    for (const block of blocks) {
+      expect(block.getAttribute("tabindex")).toBe("0");
+      expect(block.getAttribute("role")).toBe("img");
+      const ariaLabel = block.getAttribute("aria-label") ?? "";
+      expect(ariaLabel).toMatch(/(VS Code|Ocioso|Intervalo não observado)/);
+      expect(ariaLabel).toMatch(/(Ativo|Ocioso|Intervalo não observado)/);
+      expect(ariaLabel).toMatch(/\d+ intervalos?/);
+      expect(block.className).toContain("focus-visible:outline");
+    }
+
+    for (const label of ["Página anterior", "Próxima página"]) {
+      const btn = screen.getByRole("button", { name: label });
+      expect(btn.className).toContain("py-1.5");
+      expect(btn.className).toContain("px-3");
+    }
+
+    const activityHeaders = within(screen.getByRole("table")).getAllByRole("columnheader");
+    expect(activityHeaders).toHaveLength(6);
+    for (const th of activityHeaders) {
+      expect(th.getAttribute("scope")).toBe("col");
+    }
+    unmountActivity();
+
+    // 3. PrivacyPage: all 4 th elements in the privacy audit table have scope="col"
+    setIpcTransport(createMockIpcTransport({ preloadFixture: true }));
+    render(
+      <PrivacyPage
+        snapshot={BASE_SNAPSHOT}
+        busyAction={false}
+        onRevokeSession={vi.fn()}
+        onDataChanged={vi.fn()}
+      />,
+    );
+
+    // Garante pelo menos uma entrada na trilha de auditoria caso o estado inicial esteja vazio.
+    const retention7d = await screen.findByRole("radio", { name: /^7 dias/ });
+    fireEvent.click(retention7d);
+
+    const auditTable = await waitFor(() => screen.getByRole("table"));
+    const privacyHeaders = within(auditTable).getAllByRole("columnheader");
+    expect(privacyHeaders).toHaveLength(4);
+    for (const th of privacyHeaders) {
+      expect(th.getAttribute("scope")).toBe("col");
+    }
   });
 });

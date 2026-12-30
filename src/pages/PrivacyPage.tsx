@@ -563,10 +563,10 @@ export function PrivacyPage({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--text-3)" }}>
-                  <th className="py-2 pr-4 font-medium">Ação</th>
-                  <th className="py-2 pr-4 font-medium">Resultado</th>
-                  <th className="py-2 pr-4 font-medium">Política</th>
-                  <th className="py-2 font-medium">Horário (UTC)</th>
+                  <th scope="col" className="py-2 pr-4 font-medium">Ação</th>
+                  <th scope="col" className="py-2 pr-4 font-medium">Resultado</th>
+                  <th scope="col" className="py-2 pr-4 font-medium">Política</th>
+                  <th scope="col" className="py-2 font-medium">Horário (UTC)</th>
                 </tr>
               </thead>
               <tbody>

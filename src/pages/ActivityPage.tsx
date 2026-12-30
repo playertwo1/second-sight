@@ -79,17 +79,24 @@ const SwimlaneBlocks = memo(function SwimlaneBlocks({
           : isIdle
             ? block.app_label ?? "Ocioso"
             : block.app_label ?? "Ativo";
-        const titleSuffix = block.count > 1 ? ` (${block.count} intervalos)` : "";
+        const stateLabel = activityStateLabel(block.state);
+        const intervalCountLabel =
+          block.count === 1 ? "1 intervalo" : `${block.count} intervalos`;
+        const blockPrefix = label === stateLabel ? label : `${label} · ${stateLabel}`;
+        const blockDescription = `${blockPrefix} · ${formatDurationMs(block.duration_ms)} (${intervalCountLabel})`;
         return (
           <div
             key={block.id}
+            tabIndex={0}
+            role="img"
+            aria-label={blockDescription}
             data-testid="swimlane-block"
             data-state={block.state}
-            title={`${label} · ${formatDurationMs(block.duration_ms)}${titleSuffix}`}
+            title={blockDescription}
             className={
               isUnobs
-                ? "unobserved-hatch absolute top-0.5 bottom-0.5 rounded-sm"
-                : "absolute top-0.5 bottom-0.5 rounded-sm"
+                ? "unobserved-hatch absolute top-0.5 bottom-0.5 rounded-sm focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--text-1)]"
+                : "absolute top-0.5 bottom-0.5 rounded-sm focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--text-1)]"
             }
             style={{
               left: `${leftPct}%`,
@@ -363,7 +370,7 @@ const ActivityIntervalTable = memo(function ActivityIntervalTable({
               aria-label="Página anterior"
               disabled={safePage === 0}
               onClick={() => setPage((p) => Math.max(0, p - 1))}
-              className="btn-secondary rounded-md px-2.5 py-1 text-xs"
+              className="btn-secondary rounded-md px-3 py-1.5 text-xs"
             >
               Anterior
             </button>
@@ -372,7 +379,7 @@ const ActivityIntervalTable = memo(function ActivityIntervalTable({
               aria-label="Próxima página"
               disabled={safePage >= totalPages - 1}
               onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-              className="btn-secondary rounded-md px-2.5 py-1 text-xs"
+              className="btn-secondary rounded-md px-3 py-1.5 text-xs"
             >
               Próxima
             </button>
@@ -383,12 +390,12 @@ const ActivityIntervalTable = memo(function ActivityIntervalTable({
         <table className="w-full border-collapse text-left text-xs">
           <thead>
             <tr style={{ backgroundColor: "var(--bg-root)", color: "var(--text-3)", borderBottom: "1px solid var(--border)" }}>
-              <th className="px-4 py-2.5 font-medium">Início</th>
-              <th className="px-4 py-2.5 font-medium">Fim</th>
-              <th className="px-4 py-2.5 font-medium">Duração</th>
-              <th className="px-4 py-2.5 font-medium">Aplicativo</th>
-              <th className="px-4 py-2.5 font-medium">Estado</th>
-              <th className="px-4 py-2.5 font-medium">Qualidade</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">Início</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">Fim</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">Duração</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">Aplicativo</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">Estado</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">Qualidade</th>
             </tr>
           </thead>
           <tbody>
