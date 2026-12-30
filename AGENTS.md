@@ -31,7 +31,8 @@ Qualquer alteração nas áreas abaixo requer revisão e aprovação humana expl
 
 ## Restrições de publicação
 
-- Não executar `git push`, criar PR remota, fazer merge, assinar binário ou publicar release sem autorização explícita do proprietário.
+- Não executar `git push`, criar PR remota, fazer merge ou assinar binário sem autorização explícita do proprietário. Exceção: push, PR e merge do bump de versão descrito abaixo.
+- **Versão, tag e release têm aprovação automática do proprietário.** Suba a versão (SemVer: funcionalidade = minor, correção = patch), crie a tag e publique sem pedir aprovação do número, desde que o bump entre por PR, o CI esteja verde na `main` e o `CHANGELOG.md` e o `README.md` estejam atualizados. Isso não dispensa a revisão humana das áreas listadas acima nem autoriza assinar binários.
 - Nunca assumir que build, lint ou testes passaram sem executá-los de fato e registrar os comandos e resultados reais.
 - Nunca desativar ou afrouxar um teste (especialmente testes de privacidade/canário e P0) para obter check verde.
 

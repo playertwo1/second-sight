@@ -45,4 +45,4 @@ npm run build
 
 - Nenhum check ausente conta como verde; marcar explicitamente `PASS`, `FAIL`, `NOT_RUN` ou `BLOCKED`.
 - Critérios **P0** bloqueiam release. **P1** pendentes exigem decisão registrada.
-- Sem merge em `main`, sem `git push` não autorizado e sem assinatura/publicação de instalador sem aprovação explícita.
+- Sem merge em `main`, sem `git push` não autorizado e sem assinatura de instalador sem aprovação explícita. Versão, tag e release têm aprovação automática nas condições do `AGENTS.md`.
