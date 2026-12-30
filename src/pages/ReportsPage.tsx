@@ -536,7 +536,7 @@ export function ReportsPage({
                       <button
                         type="button"
                         onClick={handleSelectAllSessions}
-                        className="btn-secondary rounded-lg px-2.5 py-1 text-[11px]"
+                        className="btn-secondary rounded-lg px-3 py-1.5 text-xs"
                       >
                         Selecionar todas
                       </button>
@@ -544,7 +544,7 @@ export function ReportsPage({
                         <button
                           type="button"
                           onClick={handleExcludeDemoSessions}
-                          className="btn-secondary rounded-lg px-2.5 py-1 text-[11px]"
+                          className="btn-secondary rounded-lg px-3 py-1.5 text-xs"
                         >
                           Excluir demo
                         </button>
@@ -553,7 +553,7 @@ export function ReportsPage({
                         <button
                           type="button"
                           onClick={handleSelectCurrentSessionOnly}
-                          className="btn-secondary rounded-lg px-2.5 py-1 text-[11px]"
+                          className="btn-secondary rounded-lg px-3 py-1.5 text-xs"
                         >
                           Apenas sessão exibida
                         </button>
@@ -597,7 +597,7 @@ export function ReportsPage({
                           <span className="flex shrink-0 items-center gap-1.5">
                             {isCurrent && (
                               <span
-                                className="font-mono-tabular rounded-full px-2 py-0.5 text-[10px]"
+                                className="font-mono-tabular rounded-full px-2 py-0.5 text-xs"
                                 style={{
                                   backgroundColor: "var(--warn-soft)",
                                   color: "var(--warn)",
@@ -608,7 +608,7 @@ export function ReportsPage({
                             )}
                             {isDemo && (
                               <span
-                                className="font-mono-tabular rounded-full px-2 py-0.5 text-[10px]"
+                                className="font-mono-tabular rounded-full px-2 py-0.5 text-xs"
                                 style={{
                                   backgroundColor: "var(--accent-soft)",
                                   color: "var(--accent)",
@@ -689,25 +689,31 @@ export function ReportsPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {(["markdown", "json", "csv"] as ExportFormat[]).map((fmt) => {
-              const active = format === fmt;
-              return (
-                <button
-                  key={fmt}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => handleSelectFormat(fmt)}
-                  className="font-mono-tabular rounded-lg px-3 py-1.5 text-xs uppercase"
-                  style={{
-                    backgroundColor: active ? "var(--bg-surface-2)" : "transparent",
-                    color: active ? "var(--text-1)" : "var(--text-2)",
-                    border: active ? "1px solid var(--accent)" : "1px solid var(--border-control)",
-                  }}
-                >
-                  .{fmt === "markdown" ? "md" : fmt}
-                </button>
-              );
-            })}
+            <div
+              role="group"
+              aria-label="Formato de exportação"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {(["markdown", "json", "csv"] as ExportFormat[]).map((fmt) => {
+                const active = format === fmt;
+                return (
+                  <button
+                    key={fmt}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleSelectFormat(fmt)}
+                    className="font-mono-tabular rounded-lg px-3 py-1.5 text-xs uppercase"
+                    style={{
+                      backgroundColor: active ? "var(--bg-surface-2)" : "transparent",
+                      color: active ? "var(--text-1)" : "var(--text-2)",
+                      border: active ? "1px solid var(--accent)" : "1px solid var(--border-control)",
+                    }}
+                  >
+                    .{fmt === "markdown" ? "md" : fmt}
+                  </button>
+                );
+              })}
+            </div>
 
             <button
               type="button"
@@ -803,6 +809,8 @@ export function ReportsPage({
 
         {exportReceipt && (
           <div
+            role="status"
+            aria-live="polite"
             className="mt-4 space-y-1 rounded-lg p-3 text-xs"
             data-testid="export-receipt"
             style={{
